@@ -210,12 +210,12 @@ export function searchLexical(
  * or a flag name, so it gets its own ranked list in the fusion. The last token is a prefix
  * ("security_invo" still matches "security_invoker").
  */
-export function buildFtsPhrase(query: string, maxTokens = 12): string | null {
+export function buildFtsPhrase(query: string, maxTokens = 12, minTokens = 2): string | null {
   const parts = tokenizeForSearch(query)
     .flatMap((t) => t.split("_"))
     .filter((t) => t.length > 0)
     .slice(0, maxTokens);
-  if (parts.length < 2) return null;
+  if (parts.length < minTokens) return null;
   return `"${parts.join(" ")}"*`;
 }
 

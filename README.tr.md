@@ -3,10 +3,12 @@
 </p>
 
 <p align="center">
+  <a href="#ajan-neyi-ne-zaman-görür">Ne yapar</a> &nbsp;|&nbsp;
   <a href="#kurulum">Kurulum</a> &nbsp;|&nbsp;
   <a href="#günlük-kullanım">Günlük kullanım</a> &nbsp;|&nbsp;
   <a href="#güvenlik">Güvenlik</a> &nbsp;|&nbsp;
   <a href="#maliyet">Maliyet</a> &nbsp;|&nbsp;
+  <a href="docs/guide.tr.md">Kılavuz</a> &nbsp;|&nbsp;
   <a href="README.md">English</a>
 </p>
 
@@ -22,12 +24,89 @@ Trunkmates, aynı depoda çalışan kodlama ajanlarını birbirine bağlar: bilg
 | Birden çok ajan çalıştırınca | Trunkmates ile |
 | --- | --- |
 | Her oturum, ötekinin dün yaptığı hatayı yeniden yapar. | Bir ajanın öğrendiği bir kez kaydedilir; ötekiler o dosyayı düzenlerken ya da siz o konuda yazınca önlerine gelir. |
-| İki oturum aynı fonksiyonu değiştirir, bunu birleştirirken fark eder. | Ajan düzenlemeden önce o dosyada ya da sembolde kimin çalıştığını ve değişikliğin neyi etkilediğini görür. Kilitlenmiş bir sembol yanlışlıkla değiştirilemez. |
+| Aynı hata her oturuma yarım saate mal olur. | Bir oturumun bulduğu çözüm, hata yeniden çıktığı anda ötekinin önüne gelir. |
+| İki oturum aynı fonksiyonu değiştirir, bunu birleştirirken fark eder. | Ajan düzenlemeden önce o dosyada kimin çalıştığını ve kimin bitmemiş işinin onu kullandığını görür. İkisi aynı satırları değiştirirse bunu birleştirmeden çok önce öğrenir. |
+| Bir işin iki yanı aynı anda yazılır ve birbirine uymaz. | Bir ajan sözleşme yayınlar: API'si nasıl görünecek. Ötekiler sormadan görür, izler ve her değişikliği duyar. |
 | İşin ortasında kullanım limiti dolar. | Başka bir oturum, hangi makinede olursa olsun, işi aynı adımdan devralır. Henüz itilmemiş kod siz çalışırken yedeklenir. |
 | İki iniş birbirini ezer. | `trunkmates land` değiştirdiğiniz yerin testlerini koşar ve sırayla iter. Pull request gerekmez. |
 | Ajan, kırmızı testi gevşeterek yeşile çevirir. | Bir testi silen, atlatan ya da boşaltan iniş, siz onaylayana kadar durur. |
 | İki ajan aynı şeyi aynı anda yayınlar. | İkincisi durdurulur ve kimin yayınladığını öğrenir. Daha yeni bir yayını geri alacak eski kopya da durdurulur. |
-| Terminaller arasında mesajı siz taşırsınız. | Bir oturum ötekine sorar. Boştaki oturum yanıt için uyandırılır. |
+| Terminaller arasında mesajı siz taşır, aynı soruyu üçünde birden cevaplarsınız. | Bir oturum ötekine sorar, boştaki oturum yanıt için uyandırılır. Daha önce cevapladığınız soru, cevabıyla birlikte gelir. |
+
+## Bir örnek: iki ajan, tek iş
+
+Bir oturumdan sipariş API'sini, ötekinden siparişleri gösteren sayfayı istediniz. İkisi de aynı anda başlar.
+
+1. **API oturumu**, ne yazacağını yazmaya başlamadan önce duyurur:
+
+   ```
+   publish_contract("orders-api", "GET /orders → { id, total }[]", files: ["api/orders.ts"])
+   ```
+
+2. **Sayfa oturumu** hiçbir şey sormadı. Bir sonraki adımında şunu okur:
+
+   ```
+   [SÖZLEŞME YAYINLANDI] Başka bir oturum, yazacağı bir şeyin nasıl görüneceğini duyurdu (aşağıda).
+   İşin buna dayanacaksa subscribe_contract ile izle, değişince kendiliğinden görürsün; …
+   … 'orders-api' v1 …: GET /orders → { id, total }[]
+   ```
+
+   Sözleşmeyi izlemeye alır, onsuz inemeyeceğini belirtir ve sayfaya başlar.
+
+3. API oturumu `total` değerinin kuruş olması gerektiğini fark eder ve ikinci sürümü yayınlar. Sayfa oturumu `[SÖZLEŞME GÜNCELLENDİ]` notunu görür ve kodunu o anda düzeltir; bozuk bir birleştirmeden sonra değil.
+
+4. Önce sayfa biter. `trunkmates land` onu henüz içeri almaz, çünkü çağırdığı API ana dalda değildir. API oturumu `[SENİ BEKLİYORLAR]` notunu okur.
+
+5. `api/orders.ts` iner. Sözleşme kendiliğinden kapanır, sayfa oturumu `[BEKLEDİĞİN İŞ İNDİ]` notunu görür ve iner.
+
+Siz iki mesaj yazdınız. Sözleşme hiç yayınlanmasaydı da biri ötekinin kullandığı bir dosyayı düzenlediği anda haber giderdi; sözleşme bunu o dosya daha yokken yapar.
+
+## Ajan neyi, ne zaman görür
+
+Bir ajan otuz aracı aklında tutamaz, tutması da gerekmez. Kancalar ne yaptığına bakar ve tam gereken anda tek bir kısa şey söyler, bir kez. Söyleyecek bir şey yoksa susar.
+
+| An | Ajana söylenen |
+| --- | --- |
+| Oturum açılır | Kendisine verilen asıl iş, kimin ne üzerinde çalıştığı, açık sözleşmeler, devralabileceği yarım işler |
+| Siz mesaj yazarsınız | O işle ilgili en çok iki kayıtlı karar ya da tuzak |
+| Bir dosyayı düzenlemeden önce | Önceki oturumların o dosya için bıraktığı dersler, orada denenip tutmamış yollar, dosyada inmemiş değişikliği olanlar, bitmemiş işinde onu kullananlar, ona bağlı dosyalar |
+| Düzenlemeden sonra | Kullandığı bir dosyayı başka bir oturum değiştiriyor ya da ikisi aynı satırları değiştirdi |
+| Bir komut hata verir | Bu hatanın kayıtlı çözümü. Çözüm yoksa ve hatayı başka bir oturum da gördüyse: aşınca yaz. Üst üste dördüncüde: başka yol dene |
+| Tutmayan bir denemeyi geri alır | O yolu kaydet ki sonraki oturum yeniden denemesin |
+| Başka biri ana dala iner | Bitmemiş işinin kullandığı bir fonksiyon kalktı ya da artık başka parametre istiyor |
+| Kendisi indikten sonra | Önceden yeşil olan bir denetim (GitHub Actions, barındırıcının yayını) kırmızıya döndü |
+| Yayın yapmadan önce | Aynı şeyi şu an başkası yayınlıyor ya da bu kopyada son yayının değişiklikleri yok |
+| Size soru sormadan önce | Neredeyse aynı soruya başka bir oturumda verdiğiniz cevap |
+| "Testler geçti" der | Son koşu kırmızıydı ya da kod ondan sonra değişti |
+| Sizi bekler | Soru ya da yanıt gelince uyandırılır |
+
+Bunların neredeyse hepsi nottur, kararı ajan verir. Az yerde durdurulur: başka bir oturumun kilitlediği fonksiyonda, başkasınınkiyle çakışacak bir yayında, daha önce cevapladığınız soruda bir kez ve güvenli olmayan bir inişte. Hepsinin, iz bırakan bir geçiş yolu vardır.
+
+Gerisi ajana kalır. Trunkmates kendini Claude Code'a yarım sayfayla tanıtır: hangi durumda hangi araç işe yarar. Ajan doğru aracı siz söylemeden arar.
+
+## Parçalar
+
+**Ortak hafıza.** Kararlar, tuzaklar ve çözümler; anlamına ve kelimesine göre aranır. Kayıt, anlattığı dosyalara bağlıdır; o dosyalar değişince gözden geçirilmek üzere işaretlenir. Aynı metin iki kez kaydedilmez, yeni kayıt yerine geçtiği eskisini emekliye ayırır.
+
+**Sözleşmeler.** Bir API'nin, fonksiyonun ya da tablonun biçimi, kod daha yokken kararlaştırılır. Sözleşmenin sahibi, sürümleri ve izleyenleri vardır. Dosyalarını yazarsanız hepsi inince kendiliğinden kapanır; ona bağlı iş ondan sonra iner. `trunkmates publish-skeleton` yalnız tipleri ana dala koyar, ötekiler hemen onlara göre derleyebilir.
+
+**Kod haritası.** Kim kimi ithal ediyor, hangi dosya hangi tabloya ya da uç noktaya dokunuyor. "Bu dosyayı kimin işi kullanıyor" ve "bu değişiklik neyi kırar" sorularının cevabı buradan gelir. Her inişle kendini yeniler.
+
+**İniş.** Testler kendi bilgisayarınızda, birbirine paralel koşar; ana dala itme sırasını bekler. Sizin değişikliğinizden önce de kırmızı olan test sizi durdurmaz, sizin bozduğunuz durdurur; kararsız test sayılmadan önce yeniden koşulur (test raporu gerekir, Vitest'te kendiliğinden kurulur). Vitest'te tek bir ayarla yalnız değişikliğin etkileyebileceği testler koşar. İttikten sonra GitHub'daki denetimler sizin için izlenir.
+
+**İş kaybolmaz.** Her turun sonunda, uzak depoda henüz olmayan kod beyninize kaydedilir. Görev; hedefini, son adımlarını ve konuşmanın özetini saklar. Limit dolunca ya da bilgisayar kapanınca başka bir oturum `resume_task` ile sürdürür. Oturumun asıl işi her sıkıştırmadan sonra geri gelir.
+
+**Bir bilgisayar, çok oturum.** Aynı makinedeki bütün oturumların testleri, tip denetimleri ve derlemeleri sıraya girer; on ajan bilgisayarı kilitlemez.
+
+**Mesajlar.** Tek bir oturuma ya da görev kimdeyse ona yazılır. Mesaj görevle birlikte el değiştirir, ancak gerçekten gösterilince okundu sayılır ve boştaki oturumu uyandırır.
+
+**Pano.** Çalışan her oturum ana dala yürüyen bir fildir. Altında inişler, ortak hafıza, görevler ve sözleşmeler, kimin neye dokunduğunu gösteren canlı harita ve sizin onayınızı bekleyenler durur. Worker onu kendi adresinde sunar; `DASHBOARD_TOKEN` ister.
+
+<img src="docs/images/dashboard-tr.png" width="800" alt="Pano: altı fil ana dal boyunca yürüyor, her birinin üstünde bir oturumun adı var. En öndeki son commit'e dokunuyor.">
+
+`trunkmates report`, son günlerde bu notların hangisinin kaç kez gösterildiğini ve hangi araçların kullanıldığını yazar; işe yarayıp yaramadığını oradan görürsünüz.
+
+Her özelliğin, ayarın ve kapatma anahtarının anlatımı: [tam kılavuz](docs/guide.tr.md).
 
 ## Kurulum
 
@@ -85,11 +164,7 @@ trunkmates recover isim          # hiç itilmemiş kodun yedeğini aç
 trunkmates report                # hangi uyarı gösterildi, hangi araç kullanıldı
 ```
 
-Ajanlar aynı şeylere 34 MCP aracıyla ulaşır: `memory_search`, `claim_symbols`, `ask_agent`, `save_handoff`, `resume_task` ve ötekiler. Worker kendi adresinde bir pano da sunar: çalışan her oturum ana dala yürüyen bir fildir; altında inişler, ortak hafıza, görevler, kimin neye dokunduğunu gösteren canlı harita ve sizin onayınızı bekleyenler durur. Pano `DASHBOARD_TOKEN` ister.
-
-<img src="docs/images/dashboard-tr.png" width="800" alt="Pano: altı fil ana dal boyunca yürüyor, her birinin üstünde bir oturumun adı var. En öndeki son commit'e dokunuyor.">
-
-Her özelliğin, ayarın ve kapatma anahtarının anlatımı: [tam kılavuz](docs/guide.tr.md).
+Ajanlar aynı şeylere 34 MCP aracıyla ulaşır: `memory_search`, `publish_contract`, `ask_agent`, `save_handoff`, `resume_task` ve ötekiler.
 
 ## Başlamadan önce
 

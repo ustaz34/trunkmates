@@ -1,4 +1,5 @@
 import { BrainContracts } from "./contracts.js";
+import type { PendingWake } from "./dependents.js";
 import {
   type WakeTargetKind,
   type WakeTargetRecord,
@@ -237,6 +238,16 @@ export class BrainWake extends BrainContracts {
       ids.push(id);
     }
     return { outbox_ids: ids, ws_notified: wsNotified, deduped };
+  }
+
+  /** Recorded now, delivered in the background: network I/O must never hold up what caused it (#29). */
+  protected override async startWakes(wakes: PendingWake[]): Promise<void> {
+    const ids = wakes.flatMap((w) => this.enqueueWake(w).outbox_ids);
+    if (ids.length === 0) return;
+    // Durable outbox + alarm retry; waitUntil keeps the object alive while the first attempt runs.
+    // https://developers.cloudflare.com/durable-objects/api/state/ (waitUntil)
+    await this.scheduleAlarmNoLaterThan(Date.now() + 30_000);
+    this.ctx.waitUntil(this.flushWakeOutbox({ ids }).catch((err) => console.error(JSON.stringify({ level: "error", where: "wake_flush", error: String(err) }))));
   }
 
   protected override async wakeSession(projectId: string, sessionId: string, summary: string, payload: Record<string, unknown>): Promise<void> {

@@ -1,6 +1,10 @@
-import { redactSecrets, say } from "@agent-brain/shared";
+import { normalizeRepoPath, redactSecrets, say } from "@agent-brain/shared";
 import { BrainHandoff } from "./handoff.js";
-import { joinTaskIfNone } from "./inbox.js";
+import { truncateUtf8Bytes } from "./codec.js";
+import { type StoredContract, fileList } from "./dependents.js";
+import { callerTasks, familyOf, joinTaskIfNone } from "./inbox.js";
+import { TOUCH_DAYS } from "./interface-notices.js";
+import { DAY_MS } from "./retention.js";
 import type {
   ContractRecord,
   ContractStatus,
@@ -9,45 +13,76 @@ import type {
   TaskRecord
 } from "@agent-brain/shared";
 
+/** The rest is in get_contracts. */
+const CONTRACT_NEWS_BYTES = 600;
+
 export type PublishContractResult =
   | { ok: true; contract: ContractRecord; notified_tasks: string[]; status_reset?: boolean; note?: string }
   | {
       ok: false;
       error: string;
-      code: "not_owner" | "version_conflict";
+      /** incomplete: a new contract without its text or its owner. */
+      code: "not_owner" | "version_conflict" | "incomplete";
       current_version: number;
       owner_task_id: string;
     };
 
 export class BrainContracts extends BrainHandoff {
+  /** A subagent has no task of its own: it speaks for its main session. That one gets its task here if this is its first turn. */
+  private async taskOf(projectId: string, sessionId: string | undefined): Promise<string | null> {
+    return sessionId?.trim() ? this.ownSessionTask({ projectId, session_id: familyOf(sessionId.trim()) }) : null;
+  }
+
   /**
    * Publishes a new contract version (#40):
-   * - Only the current owner task may publish a new version. Another task must pass
+   * - While its owner task or the session that wrote it is at work, only they publish a new version. Anybody else must pass
    *   `takeover_reason`; the takeover is logged (contracts.takeover_log_json + an INFO event).
    * - `expected_version` (optimistic concurrency): when given and the stored version differs, the
    *   write is refused with code version_conflict instead of last-writer-wins.
    * - Changing the spec of a 'landed' contract puts it back to 'locked' (or the explicit non-landed
    *   status given) and clears skeleton_landed: the landed code no longer matches the spec.
+   * - What is left out stays as it is: `contract_id` and `status: "landed"` are enough to say that it landed.
+   * - Everybody at work hears of a new contract, once: one that has to be looked for is not found. Its later
+   *   versions go to those who follow it.
    */
-  async publishContract(input: {
+  async publishContract(call: {
     projectId: string;
     contract_id: string;
-    owner_task_id: string;
-    spec_json: string;
+    /** Default: who owns it now, if `session_id` wrote it or has that task; else the task of `session_id`. */
+    owner_task_id?: string;
+    spec_json?: string;
     status?: ContractStatus;
+    /** Where the work will be; the contract lands by itself once all of them have. */
+    files?: string[];
     session_id?: string;
     expected_version?: number;
     takeover_reason?: string;
   }): Promise<PublishContractResult> {
-    input = { ...input, spec_json: redactSecrets(input.spec_json) };
-    const projectId = this.ensureProjectId(input.projectId);
+    const projectId = this.ensureProjectId(call.projectId);
     const now = Date.now();
     const existing = this.ctx.storage.sql
-      .exec<ContractRecord & { takeover_log_json: string | null }>(
+      .exec<StoredContract & { takeover_log_json: string | null }>(
         "SELECT * FROM contracts WHERE contract_id = ?",
-        input.contract_id
+        call.contract_id
       )
       .toArray()[0];
+    const me = call.session_id?.trim() ? familyOf(call.session_id.trim()) : null;
+    const isMine = !!existing && !!me && (existing.published_by === me || callerTasks(this.ctx.storage.sql, me, null).includes(existing.owner_task_id));
+    const owner_task_id = call.owner_task_id?.trim() || (isMine ? existing.owner_task_id : await this.taskOf(projectId, call.session_id)) || existing?.owner_task_id;
+    const spec_json = call.spec_json === undefined ? existing?.spec_json : redactSecrets(call.spec_json);
+    if (!owner_task_id || spec_json === undefined) {
+      return {
+        ok: false,
+        code: "incomplete",
+        error: say(
+          `'${call.contract_id}' yeni bir sözleşme: ${[spec_json === undefined ? "spec_json (neyin nasıl görüneceği)" : "", owner_task_id ? "" : "owner_task_id (bu oturumun bir görevi yok)"].filter(Boolean).join(" ve ")} ver.`,
+          `'${call.contract_id}' is a new contract: give ${[spec_json === undefined ? "spec_json (what will look how)" : "", owner_task_id ? "" : "owner_task_id (this session has no task)"].filter(Boolean).join(" and ")}.`
+        ),
+        current_version: existing?.version ?? 0,
+        owner_task_id: owner_task_id ?? ""
+      };
+    }
+    const input = { ...call, owner_task_id, spec_json };
 
     if (existing && input.expected_version !== undefined && existing.version !== input.expected_version) {
       return {
@@ -62,16 +97,17 @@ export class BrainContracts extends BrainHandoff {
       };
     }
     const takeoverReason = input.takeover_reason?.trim() || "";
-    // Naming the task that owns it is not owning it: somebody else may be at work on that task.
+    // Naming the task that owns it is not owning it: somebody else may be at work on that task, or have written it for that task.
     const owner = existing ? this.liveSessionOn(existing.owner_task_id, input.session_id?.trim() || "", now) : null;
-    const isTakeover = !!existing && (existing.owner_task_id !== input.owner_task_id || owner !== null);
+    const writer = existing?.published_by && me && !isMine && this.isLive(existing.published_by, now) ? existing.published_by : null;
+    const isTakeover = !!existing && (existing.owner_task_id !== input.owner_task_id || owner !== null || writer !== null);
     if (isTakeover && !takeoverReason) {
       return {
         ok: false,
         code: "not_owner",
         error: say(
-          `Sözleşme '${input.contract_id}' '${existing.owner_task_id}' görevine ait${owner ? ` ve o görevde '${owner}' oturumu çalışıyor` : ""}. ${owner && !input.session_id ? "O oturum sizseniz session_id verin. " : ""}Sahipliği devralmak için takeover_reason verin (kayda geçer).`,
-          `Contract '${input.contract_id}' belongs to task '${existing.owner_task_id}'${owner ? ` and session '${owner}' is working on that task` : ""}. ${owner && !input.session_id ? "If that session is you, pass session_id." : ""}To take it over, give takeover_reason (it is recorded).`
+          `Sözleşme '${input.contract_id}' '${existing.owner_task_id}' görevine ait${owner ? ` ve o görevde '${owner}' oturumu çalışıyor` : writer ? ` ve onu '${writer}' oturumu yazdı` : ""}. ${owner && !input.session_id ? "O oturum sizseniz session_id verin. " : ""}Sahipliği devralmak için takeover_reason verin (kayda geçer).`,
+          `Contract '${input.contract_id}' belongs to task '${existing.owner_task_id}'${owner ? ` and session '${owner}' is working on that task` : writer ? ` and session '${writer}' wrote it` : ""}. ${owner && !input.session_id ? "If that session is you, pass session_id." : ""}To take it over, give takeover_reason (it is recorded).`
         ),
         current_version: existing.version,
         owner_task_id: existing.owner_task_id
@@ -106,9 +142,15 @@ export class BrainContracts extends BrainHandoff {
       });
     }
 
+    const knownFiles = fileList(existing?.files_json);
+    const files = input.files ? [...new Set(input.files.map(normalizeRepoPath).filter(Boolean))] : knownFiles;
+    // Work that has landed for this contract stays landed, unless the contract now asks for something else or is opened again.
+    const startsOver = specChanged || (existing?.status === "landed" && nextStatus !== "landed");
+    const openFiles = startsOver ? files : files.filter((f) => !knownFiles.includes(f) || fileList(existing?.files_left_json).includes(f));
+
     this.ctx.storage.sql.exec(
-      `INSERT INTO contracts (contract_id, owner_task_id, version, status, spec_json, updated_at, takeover_log_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO contracts (contract_id, owner_task_id, version, status, spec_json, updated_at, takeover_log_json, files_json, files_left_json, published_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(contract_id) DO UPDATE SET
          owner_task_id = excluded.owner_task_id,
          version = excluded.version,
@@ -116,6 +158,9 @@ export class BrainContracts extends BrainHandoff {
          spec_json = excluded.spec_json,
          updated_at = excluded.updated_at,
          takeover_log_json = excluded.takeover_log_json,
+         files_json = excluded.files_json,
+         files_left_json = excluded.files_left_json,
+         published_by = COALESCE(excluded.published_by, published_by),
          skeleton_landed = CASE WHEN ? THEN 0 ELSE skeleton_landed END`,
       input.contract_id,
       input.owner_task_id,
@@ -124,6 +169,9 @@ export class BrainContracts extends BrainHandoff {
       input.spec_json,
       now,
       takeoverLog.length > 0 ? JSON.stringify(takeoverLog) : null,
+      files.length > 0 ? JSON.stringify(files) : null,
+      nextStatus !== "landed" && openFiles.length > 0 ? JSON.stringify(openFiles) : null,
+      me,
       statusReset ? 1 : 0
     );
     if (isTakeover) {
@@ -169,8 +217,8 @@ export class BrainContracts extends BrainHandoff {
           event_type: "CONTRACT_UPDATED",
           target_scope: sub.task_id,
           summary: say(
-            `[YÜKSEK ÖNCELİK] Sözleşme '${input.contract_id}' v${nextVersion} olarak güncellendi (sahip: ${input.owner_task_id}, durum: ${nextStatus}).`,
-            `[HIGH PRIORITY] Contract '${input.contract_id}' is now v${nextVersion} (owner: ${input.owner_task_id}, status: ${nextStatus}).`
+            `Sözleşme '${input.contract_id}' v${nextVersion} olarak güncellendi (sahip: ${input.owner_task_id}, durum: ${nextStatus}).`,
+            `Contract '${input.contract_id}' is now v${nextVersion} (owner: ${input.owner_task_id}, status: ${nextStatus}).`
           ),
           payload: {
             priority: "high",
@@ -201,6 +249,11 @@ export class BrainContracts extends BrainHandoff {
           status: nextStatus
         }
       });
+      if (!existing) await this.announceContract(projectId, contract, fromSession, now);
+    }
+    if (nextStatus === "landed" && existing?.status !== "landed") {
+      const unlocked = await this.unlockDependents({ projectId, done: [input.contract_id], from_session: fromSession, payload: { unlocked_by_task: input.owner_task_id, landed_contracts: [input.contract_id] }, now });
+      await this.startWakes(unlocked.wakes);
     }
 
     this.broadcastWs({
@@ -221,10 +274,36 @@ export class BrainContracts extends BrainHandoff {
     return { ok: true, contract, notified_tasks: notifiedTasks, ...(statusReset ? { status_reset: true } : {}), ...(note ? { note } : {}) };
   }
 
-  async subscribeContract(input: {
+  /** To the sessions at work, and those that were lately; one that starts later finds it on the radar. */
+  private async announceContract(projectId: string, c: ContractRecord, from: string, now: number): Promise<void> {
+    const me = familyOf(from);
+    const sessions = this.ctx.storage.sql
+      .exec<{ session_id: string }>(
+        "SELECT session_id FROM sessions WHERE status IN ('active', 'idle') AND instr(session_id, '~') = 0 AND last_heartbeat > ? ORDER BY last_heartbeat DESC LIMIT 50",
+        now - TOUCH_DAYS * DAY_MS
+      )
+      .toArray();
+    for (const { session_id } of sessions) {
+      if (session_id === me) continue;
+      await this.postEvent({
+        projectId,
+        from_session: from,
+        event_type: "INFO",
+        target_scope: session_id,
+        summary: say(
+          `'${c.contract_id}' v${c.version} (görev: ${c.owner_task_id}): ${truncateUtf8Bytes(c.spec_json, CONTRACT_NEWS_BYTES)}`,
+          `'${c.contract_id}' v${c.version} (task: ${c.owner_task_id}): ${truncateUtf8Bytes(c.spec_json, CONTRACT_NEWS_BYTES)}`
+        ),
+        payload: { notice: "contract_news", contract_id: c.contract_id, to_session_id: session_id }
+      });
+    }
+  }
+
+  async subscribeContract(call: {
     projectId: string;
     contract_id: string;
-    task_id: string;
+    /** Default: the task of `session_id`. */
+    task_id?: string;
     /** The subscribing session: joins the task when it has none, so the updates reach it. */
     session_id?: string;
     add_dependency?: boolean;
@@ -232,7 +311,10 @@ export class BrainContracts extends BrainHandoff {
     | { ok: true; contract: ContractRecord; subscription: ContractSubscriber; note?: string }
     | { ok: false; error: string }
   > {
-    const projectId = this.ensureProjectId(input.projectId);
+    const projectId = this.ensureProjectId(call.projectId);
+    const task_id = call.task_id?.trim() || (await this.taskOf(projectId, call.session_id));
+    if (!task_id) return { ok: false, error: say("task_id ver: bu oturumun bir görevi yok.", "Give task_id: this session has no task.") };
+    const input = { ...call, task_id };
     const contract = this.ctx.storage.sql
       .exec<ContractRecord>("SELECT * FROM contracts WHERE contract_id = ?", input.contract_id)
       .toArray()[0];
@@ -390,8 +472,8 @@ export class BrainContracts extends BrainHandoff {
       event_type: "SKELETON_LANDED",
       target_scope: scope,
       summary: say(
-        `[İSKELET İNDİ] Sözleşme '${input.contract_id}' iskelet dosyaları main'e indi (${input.skeleton_sha.slice(0, 8)}): ${input.files.join(", ")}`,
-        `[SKELETON LANDED] The skeleton files of contract '${input.contract_id}' landed on main (${input.skeleton_sha.slice(0, 8)}): ${input.files.join(", ")}`
+        `Sözleşme '${input.contract_id}' iskelet dosyaları main'e indi (${input.skeleton_sha.slice(0, 8)}): ${input.files.join(", ")}`,
+        `The skeleton files of contract '${input.contract_id}' landed on main (${input.skeleton_sha.slice(0, 8)}): ${input.files.join(", ")}`
       ),
       payload: {
         contract_id: input.contract_id,

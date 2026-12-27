@@ -1,6 +1,7 @@
+import { NOT_A_COPY, adviceFor } from "./notices.js";
 import { type UsageReport, countUse, usageReport } from "./usage.js";
 import { type ErrorNote, errorId, errorPattern, noteError } from "./errors.js";
-import { type Peer, type TouchedFile, newPeers } from "./interface-notices.js";
+import { type Neighbour, type Peer, type TouchedFile, newPeers, newSources, newUsers, undoneAttempt } from "./interface-notices.js";
 import { type AskedBefore, type Question, afterAsking, beforeAsking } from "./questions.js";
 import { type DeployEnd, type DeployStart, type PendingDeploy, beginDeploy, endDeploy, forgottenDeploys, landedNotLive } from "./deploys.js";
 import { type TestRecordInput, getTestRecord, putTestRecord } from "./test-records.js";
@@ -53,6 +54,8 @@ import type { ImpactRadiusResultBounded } from "./code-graph.js";
 export interface PreEditBundle {
   /** Other sessions with open work in this file; each is named once. */
   peers: Peer[];
+  /** Other sessions whose unlanded work uses the file. */
+  users: Neighbour[];
   /** What earlier sessions wrote down about this file; each is shown once. */
   lessons: Lesson[];
   /** What is waiting for the caller. Nothing is marked seen; the hook acknowledges what it showed. */
@@ -163,6 +166,8 @@ export class ProjectBrainDO extends BrainBackup {
       const ok = put({ id: e.id, event_type: e.event_type, from_session: e.from_session, summary: e.summary }, (x) => {
         (alerts.events ??= []).push(x);
         ack.events_until = e.created_at;
+        const advice = adviceFor(e);
+        if (advice && !alerts.advice?.includes(advice)) (alerts.advice ??= []).push(advice);
       });
       if (!ok) {
         // The cursor is a time: do not step over an unshown event of the same millisecond.
@@ -207,7 +212,7 @@ export class ProjectBrainDO extends BrainBackup {
     const config = await this.getProjectConfig(projectId);
     const filePath = input.file_path?.trim();
     if (!filePath) {
-      return { inbox: await this.peekInbox(who), decision: null, config, impact: null, peers: [], lessons: [] };
+      return { inbox: await this.peekInbox(who), decision: null, config, impact: null, peers: [], users: [], lessons: [] };
     }
     const decision = await this.checkPreEdit({
       projectId,
@@ -226,7 +231,8 @@ export class ProjectBrainDO extends BrainBackup {
     const peers = input.session_id && !decision.hot_append_only ? newPeers(this.ctx.storage.sql, input.session_id, filePath, Date.now()) : [];
     // A refused edit does not happen: its lessons wait for the one that does.
     const lessons = input.session_id && decision.allowed && !decision.hot_append_only ? this.lessonsFor(input.session_id, [filePath]) : [];
-    return { inbox, decision, config, impact, peers, lessons };
+    const users = input.session_id && decision.allowed && !decision.hot_append_only ? newUsers(this.ctx.storage.sql, input.session_id, filePath, Date.now()) : [];
+    return { inbox, decision, config, impact, peers, users, lessons };
   }
 
   async beforeAsking(input: { projectId: string; session_id: string; questions: Question[] }): Promise<AskedBefore[]> {
@@ -379,6 +385,9 @@ export class ProjectBrainDO extends BrainBackup {
     if (input.deploy) endDeploy(this.ctx.storage.sql, input.session_id, input.deploy, Date.now());
     const who = { projectId: input.projectId, session_id: input.session_id, task_id: input.task_id };
     const inbox = await this.peekInbox(who);
+    const now = Date.now();
+    // Before the files are forgotten: an undo is only of interest for what this session had changed.
+    const undone = undoneAttempt(this.ctx.storage.sql, input.session_id, input.restored, now);
     if (input.touched.length + input.restored.length > 0) {
       await this.recordTouchedFiles({ projectId: input.projectId, session_id: input.session_id, files: input.touched, restored: input.restored });
     }
@@ -390,7 +399,7 @@ export class ProjectBrainDO extends BrainBackup {
     const own = input.check_paths.filter((_, i) => !decisions[i]!.hot_append_only);
     const lessons = own.length <= MAX_LESSON_FILES ? this.lessonsFor(input.session_id, own) : [];
     const turn = await this.recordToolTurn({ ...who, ...input.turn, mark_stopped: false });
-    return { inbox, decisions, turn, lessons };
+    return { inbox, decisions, turn, lessons, sources: newSources(this.ctx.storage.sql, input.session_id, input.touched, now), undone };
   }
 
   // ---------------------------------------------------------------------------
@@ -450,7 +459,7 @@ export class ProjectBrainDO extends BrainBackup {
         )
         .toArray(),
       events: this.ctx.storage.sql
-        .exec<BrainEvent>("SELECT * FROM events ORDER BY created_at DESC LIMIT 50")
+        .exec<BrainEvent>(`SELECT * FROM events WHERE ${NOT_A_COPY} ORDER BY created_at DESC LIMIT 50`)
         .toArray(),
       memories: this.ctx.storage.sql
         .exec<MemoryItem>("SELECT * FROM memory_items ORDER BY rowid DESC LIMIT 100")

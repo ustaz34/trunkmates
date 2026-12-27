@@ -503,6 +503,21 @@ export const SCHEMA_MIGRATIONS: SchemaMigration[] = [
       // Until now the brain spoke only Turkish. Their owners get what they had until they choose a language.
       sql.exec("INSERT OR IGNORE INTO project_meta (key, value, updated_at) SELECT 'language', 'tr', updated_at FROM project_meta WHERE key = 'project_id'");
     }
+  },
+  {
+    version: 38,
+    name: "contracts_know_their_files",
+    up: ({ ensureCol }) => {
+      ensureCol("contracts", "files_json", "TEXT");
+      // Those of files_json that have not landed yet.
+      ensureCol("contracts", "files_left_json", "TEXT");
+      // The version for which the owner was asked whether it has landed.
+      ensureCol("contracts", "asked_version", "INTEGER NOT NULL DEFAULT 0");
+      // The session that wrote it last: the owner may be a task no session has joined.
+      ensureCol("contracts", "published_by", "TEXT");
+      // Only the types of a contract land (publish-skeleton): the work they are for goes on.
+      ensureCol("landing_queue", "skeleton", "INTEGER NOT NULL DEFAULT 0");
+    }
   }
 ];
 

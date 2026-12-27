@@ -139,8 +139,12 @@ describe("what the brain costs in rows", () => {
       expect(started.radar.open_tasks).toHaveLength(20);
       expect(started.radar.open_tasks![0]).toMatchObject({ task_id: "task-2000", waiting_on: ["task-80"] });
       await brain.preEditBundle({ projectId: p, session_id: "me", file_path: "src/yeni.ts" });
+      // Many sessions import one file by an alias: which of the files of that name is meant is looked up in the index.
+      sql.exec(`${many(40)} INSERT OR REPLACE INTO session_files (session_id, file_path, imports_json, touched_at) SELECT 's' || i, 'src/p' || i || '.ts', '[["@/f7",["a"]]]', ${now} FROM n`);
       const edit = await measure("edit", () => brain.preEditBundle({ projectId: p, session_id: "me", file_path: "src/f7.ts" }));
       expect(edit.lessons.map((l) => l.id)).toEqual(["m7"]);
+      await measure("edit again", () => brain.preEditBundle({ projectId: p, session_id: "me", file_path: "src/f7.ts" }));
+      sql.exec("DELETE FROM session_files WHERE file_path GLOB 'src/p*'");
       const snap = await measure("dashboard", () => brain.getDashboardSnapshot(p));
       expect(snap.code_nodes[0]!.path_or_name, "what is being worked on comes first").toBe("src/f1.ts");
       expect(snap.code_nodes.length).toBe(40);
@@ -148,7 +152,9 @@ describe("what the brain costs in rows", () => {
       expect(snap.tasks[0]!.task_id).toBe("task-2000");
       expect(snap.tasks).toHaveLength(50);
       expect(snap.memories).toHaveLength(100);
-      for (const [name, read] of Object.entries(costs)) expect(read, name).toBeLessThan(name === "dashboard" ? 1500 : 600);
+      await measure("step", () => brain.postToolStep({ projectId: p, session_id: "me", touched: [{ path: "src/f7.ts", imports: [["./f9999", ["a"]], ["@/lib/x", null], ["@/f3", null]] }], restored: [], check_paths: [], turn: { summary: "Edit" } }));
+      const over = Object.entries(costs).filter(([name, read]) => read >= (name === "dashboard" ? 1500 : 600));
+      expect(over, JSON.stringify(costs)).toEqual([]);
     });
   }, 60_000);
 

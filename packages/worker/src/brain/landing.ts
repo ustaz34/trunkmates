@@ -9,12 +9,12 @@ import {
 import {
   type LandedCommitRecord,
   computeEffectiveLandingRules,
-  evaluateMissingDependencies,
   evaluateReverifyRequirement
 } from "../landing/lanes.js";
 import { AUTO_SESSION_TASK_DAYS } from "./continuity.js";
-import { currentReceiver } from "./inbox.js";
+import { currentReceiver, familyOf } from "./inbox.js";
 import { countUse, usageCutoff } from "./usage.js";
+import { type PendingWake } from "./dependents.js";
 import { type InterfaceChangeReport, type TouchedFile, CHANGE_MEMORY_DAYS, INTERFACE_NOTICE_KIND, TOUCH_DAYS, forgetLanded, interfaceNotices, recordTouched } from "./interface-notices.js";
 import { errorCutoff } from "./errors.js";
 import { answerCutoff } from "./questions.js";
@@ -70,7 +70,7 @@ export class BrainLanding extends BrainEvolution {
         event_type: "INTERFACE_CHANGED",
         target_scope: n.session_id,
         summary: n.summary,
-        payload: { kind: INTERFACE_NOTICE_KIND, files: n.files, ...(input.sha ? { sha: input.sha } : {}) }
+        payload: { kind: INTERFACE_NOTICE_KIND, notice: "landed_change", files: n.files, ...(input.sha ? { sha: input.sha } : {}) }
       });
     }
     countUse(this.ctx.storage.sql, { interface_notice: notices.length }, Date.now());
@@ -99,12 +99,12 @@ export class BrainLanding extends BrainEvolution {
     const summary =
       say(
         `İndirdiğin ${input.sha.slice(0, 8)} commit'inden sonra bozulan denetim: ${lines.join(" | ")}` +
-      `${input.broken.length > 5 ? ` | +${input.broken.length - 5} denetim daha` : ""}. Nedenine bak; senin değişikliğinse düzelt ya da geri al.`,
-        `A check broke after commit ${input.sha.slice(0, 8)}, which you landed: ${lines.join(" | ")}${input.broken.length > 5 ? ` | +${plural(input.broken.length - 5, "more check")}` : ""}. Find out why; if your change did it, fix or revert it.`
+      `${input.broken.length > 5 ? ` | +${input.broken.length - 5} denetim daha` : ""}`,
+        `A check broke after commit ${input.sha.slice(0, 8)}, which you landed: ${lines.join(" | ")}${input.broken.length > 5 ? ` | +${plural(input.broken.length - 5, "more check")}` : ""}`
       );
     const toTask = told === input.task_id;
     // The address in the payload keeps it off the channels of other sessions (channel.ts).
-    const payload = { kind: "broken_checks", sha: input.sha, ...(toTask ? {} : { to_session_id: told }) };
+    const payload = { kind: "broken_checks", notice: "broken_checks", sha: input.sha, ...(toTask ? {} : { to_session_id: told }) };
     await this.postEvent({ projectId, from_session: "github", event_type: "WAKE_TASK", target_scope: told, summary, payload });
     await this.dispatchWake({ projectId, event_type: "WAKE_TASK", ...(toTask ? { task_id: told } : { session_id: told }), summary, payload });
     countUse(this.ctx.storage.sql, { broken_checks: 1 }, Date.now());
@@ -131,35 +131,6 @@ export class BrainLanding extends BrainEvolution {
       .toArray();
     // Ambiguous ownership (several open tasks) is not guessed.
     return owned.length === 1 ? owned[0]!.task_id : null;
-  }
-
-  private getTaskMissingDependencies(taskId: string | null | undefined) {
-    if (!taskId) return [];
-    const taskRow = this.ctx.storage.sql
-      .exec<TaskRecord>("SELECT * FROM tasks WHERE task_id = ?", taskId)
-      .toArray()[0];
-    if (!taskRow?.depends_on_json) return [];
-
-    let dependsOn: string[] = [];
-    try {
-      dependsOn = JSON.parse(taskRow.depends_on_json) as string[];
-    } catch {
-      return [];
-    }
-    if (!Array.isArray(dependsOn) || dependsOn.length === 0) return [];
-
-    const allTasks = this.ctx.storage.sql
-      .exec<{ task_id: string; status: string }>("SELECT task_id, status FROM tasks")
-      .toArray();
-    const allContracts = this.ctx.storage.sql
-      .exec<{ contract_id: string; status: string }>("SELECT contract_id, status FROM contracts")
-      .toArray();
-
-    return evaluateMissingDependencies({
-      dependsOn,
-      taskStatusById: new Map(allTasks.map((t) => [t.task_id, t.status])),
-      contractStatusById: new Map(allContracts.map((c) => [c.contract_id, c.status]))
-    });
   }
 
   // ---------------------------------------------------------------------------
@@ -350,6 +321,8 @@ export class BrainLanding extends BrainEvolution {
     imports?: string[] | null;
     /** One run of the client; a repeated request of that run gets the same entry back. */
     attempt_id?: string;
+    /** Only the types of a contract land (publish-skeleton): it finishes neither the contract nor the task. */
+    skeleton?: boolean;
     override_reason?: string;
   }): Promise<AcquireLandingResult> {
     const projectId = this.ensureProjectId(input.projectId);
@@ -441,7 +414,7 @@ export class BrainLanding extends BrainEvolution {
       if (reusable) {
         this.ctx.storage.sql.exec(
           `UPDATE landing_queue
-           SET session_id = ?, task_id = ?, lane_id = ?, base_sha = ?, changed_files_json = ?, imports_json = ?,
+           SET session_id = ?, task_id = ?, lane_id = ?, base_sha = ?, changed_files_json = ?, imports_json = ?, skeleton = ?,
                status = ?, token_expires_at = NULL, lease_expires_at = ?, last_seen_at = ?, updated_at = ?
            WHERE id = ?`,
           input.session_id,
@@ -450,6 +423,7 @@ export class BrainLanding extends BrainEvolution {
           input.base_sha,
           JSON.stringify(normalizedFiles),
           importsJson,
+          input.skeleton ? 1 : 0,
           status,
           leaseExpiresAt,
           now,
@@ -459,8 +433,8 @@ export class BrainLanding extends BrainEvolution {
       } else {
         this.ctx.storage.sql.exec(
           `INSERT INTO landing_queue (id, session_id, task_id, lane_id, base_sha, changed_files_json, imports_json, status,
-             token_expires_at, landed_sha, created_at, lease_expires_at, last_seen_at, updated_at, attempt_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?)`,
+             token_expires_at, landed_sha, created_at, lease_expires_at, last_seen_at, updated_at, attempt_id, skeleton)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)`,
           queueId,
           input.session_id,
           effectiveTaskId,
@@ -473,12 +447,14 @@ export class BrainLanding extends BrainEvolution {
           leaseExpiresAt,
           now,
           now,
-          attemptId
+          attemptId,
+          input.skeleton ? 1 : 0
         );
       }
     };
 
-    const missingDeps = this.getTaskMissingDependencies(effectiveTaskId);
+    // Types that land early are what the others wait for: two tasks that need each other's contract would both stand still.
+    const missingDeps = input.skeleton ? [] : this.getTaskMissingDependencies(effectiveTaskId);
     if (missingDeps.length > 0) {
       const overrideReason = input.override_reason?.trim();
       if (overrideReason) {
@@ -499,6 +475,7 @@ export class BrainLanding extends BrainEvolution {
         });
       } else {
         writeRow("waiting_dependency", null);
+        await this.tellAwaited({ projectId, task_id: effectiveTaskId!, from_session: input.session_id, missing: missingDeps });
 
         this.broadcastWs({
           type: "STATE_CHANGED",
@@ -1061,20 +1038,7 @@ export class BrainLanding extends BrainEvolution {
     // Hand the token on first; wake deliveries (network I/O) must never hold the queue (#29).
     this.expireDeadLandingEntries(now);
     const promotedNext = this.promoteNextWaitingLanding(now);
-    const outboxIds: string[] = [];
-    for (const w of pendingWakes) {
-      outboxIds.push(...this.enqueueWake(w).outbox_ids);
-    }
-    if (outboxIds.length > 0) {
-      // Durable outbox + alarm retry; waitUntil keeps the object alive while the first attempt runs.
-      // https://developers.cloudflare.com/durable-objects/api/state/ (waitUntil)
-      await this.scheduleAlarmNoLaterThan(now + 30_000);
-      this.ctx.waitUntil(
-        this.flushWakeOutbox({ ids: outboxIds }).catch((err) =>
-          console.error(JSON.stringify({ level: "error", where: "wake_flush", error: String(err) }))
-        )
-      );
-    }
+    await this.startWakes(pendingWakes);
     const updatedEntry = this.ctx.storage.sql
       .exec<LandingQueueEntry>("SELECT * FROM landing_queue WHERE id = ?", input.queue_id)
       .one();
@@ -1106,8 +1070,6 @@ export class BrainLanding extends BrainEvolution {
     const wakes: PendingWake[] = [];
     // Release claims owned by this session/task on landed files, mark task & its contracts landed,
     // and unlock dependent tasks whose dependencies are now all 'landed'
-    const unblockedTaskIds: string[] = [];
-    const landedContractIds: string[] = [];
 
     // Rows queued before #8 (or by a session bound to a task later) carry no task_id.
     if (!entry.task_id) {
@@ -1118,7 +1080,11 @@ export class BrainLanding extends BrainEvolution {
       }
     }
 
-    if (entry.task_id) {
+    // Who did the work, and is asked: a commit may land from a terminal, or from a subagent that is gone by now.
+    const owner = this.ctx.storage.sql.exec<{ id: string | null }>("SELECT owner_session_id AS id FROM tasks WHERE task_id = ?", entry.task_id).toArray()[0]?.id;
+    const by = this.isLive(familyOf(entry.session_id), now) ? familyOf(entry.session_id) : owner;
+    if (entry.skeleton) this.landContracts({ task_id: entry.task_id ?? "", how: "skeleton", by, files: normalizedFiles, now });
+    else if (entry.task_id) {
       // A task that stands for a session (opened for it, or with a pinned goal) goes on after one of its
       // commits lands; closed, it would be missing where work to take over is listed. Its owner closes it
       // with save_handoff(status: "landed"). A task others wait for is a unit of work and closes here.
@@ -1136,80 +1102,35 @@ export class BrainLanding extends BrainEvolution {
         entry.task_id
       );
 
-      const ownedContracts = this.ctx.storage.sql
-        .exec<{ contract_id: string }>(
-          "SELECT contract_id FROM contracts WHERE owner_task_id = ?",
-          entry.task_id
-        )
-        .toArray();
-      for (const c of ownedContracts) {
-        landedContractIds.push(c.contract_id);
-      }
-      if (landedContractIds.length > 0) {
-        this.ctx.storage.sql.exec(
-          "UPDATE contracts SET status = 'landed', updated_at = ? WHERE owner_task_id = ?",
-          now,
-          entry.task_id
-        );
-      }
-
-      const candidateTasks = this.ctx.storage.sql
-        .exec<TaskRecord>(
-          "SELECT * FROM tasks WHERE status != 'landed' AND depends_on_json IS NOT NULL"
-        )
-        .toArray();
-
-      const newlyLandedSet = new Set<string>([entry.task_id, ...landedContractIds]);
-
-      for (const candidate of candidateTasks) {
-        let deps: string[] = [];
-        try {
-          deps = JSON.parse(candidate.depends_on_json ?? "[]") as string[];
-        } catch {
-          continue;
-        }
-        if (!deps.some((d) => newlyLandedSet.has(d))) {
-          continue;
-        }
-        const remainingMissing = this.getTaskMissingDependencies(candidate.task_id);
-        if (remainingMissing.length === 0) {
-          this.ctx.storage.sql.exec(
-            "UPDATE tasks SET status = 'ready_to_land', updated_at = ? WHERE task_id = ?",
-            now,
-            candidate.task_id
-          );
-          unblockedTaskIds.push(candidate.task_id);
-          await this.postEvent({
-            projectId,
-            from_session: entry.session_id,
-            event_type: "DEPENDENCY_READY",
-            target_scope: candidate.task_id,
-            summary: say(
-              `Görev '${candidate.task_id}' için tüm bağımlılıklar main'e indi ('ready_to_land').`,
-              `Every dependency of task '${candidate.task_id}' has landed on main ('ready_to_land').`
-            ),
-            payload: {
-              task_id: candidate.task_id,
-              unlocked_by_task: entry.task_id,
-              landed_contracts: landedContractIds,
-              landed_sha: landedSha
-            }
-          });
-          // Wakes are only queued here; completeLanding dispatches them after promotion (#29).
-          wakes.push({
-            event_type: "DEPENDENCY_READY",
-            task_id: candidate.task_id,
-            summary: say(
-              `Görev '${candidate.task_id}' için bağımlılıklar tamamlandı (ready_to_land).`,
-              `The dependencies of task '${candidate.task_id}' are done (ready_to_land).`
-            ),
-            payload: {
-              task_id: candidate.task_id,
-              unlocked_by_task: entry.task_id,
-              landed_sha: landedSha
-            }
-          });
-        }
+      const from_session = entry.session_id;
+      const contracts = this.landContracts({ task_id: entry.task_id, how: standing ? "commit" : "unit", by, files: normalizedFiles, now });
+      const unlocked = await this.unlockDependents({
+        projectId,
+        done: [entry.task_id, ...contracts.landed],
+        from_session,
+        payload: { unlocked_by_task: entry.task_id, landed_contracts: contracts.landed, landed_sha: landedSha },
+        now
+      });
+      wakes.push(...unlocked.wakes);
+      await this.tellContractsLanded({ projectId, contracts: contracts.landed, unlocked: unlocked.tasks, from_session, sha: landedSha });
+      if (contracts.unsaid.length > 0) {
+        const names = contracts.unsaid
+          .map(({ contract_id, left }) => {
+            const more = left.length > 3 ? ` +${left.length - 3}` : "";
+            return `'${contract_id}'${left.length > 0 ? say(` (henüz inmeyen: ${left.slice(0, 3).join(", ")}${more})`, ` (not landed yet: ${left.slice(0, 3).join(", ")}${more})`) : ""}`;
+          })
+          .join(", ");
+        await this.postEvent({
+          projectId,
+          from_session: "brain",
+          event_type: "INFO",
+          target_scope: by ?? entry.task_id,
+          summary: say(
+            `Açık sözleşmelerin: ${names}.`,
+            `Your open contracts: ${names}.`
+          ),
+          payload: { notice: "contract_open" }
+        });
       }
     }
     // Memory Decay: flag active memories referencing any file touched in this landing
@@ -1223,7 +1144,7 @@ export class BrainLanding extends BrainEvolution {
       ),
       { changed_at: entry.created_at, actor_ids: [entry.session_id, entry.task_id] }
     );
-    this.ctx.storage.sql.exec("DELETE FROM symbol_claims WHERE session_id = ?", entry.session_id);
+    if (!entry.skeleton) this.ctx.storage.sql.exec("DELETE FROM symbol_claims WHERE session_id = ?", entry.session_id);
 
     await this.postEvent({
       projectId,
@@ -1591,10 +1512,3 @@ export interface CompleteLandingConflict {
   code: "not_holder" | "expired" | "already_landed" | "not_found";
   error: string;
 }
-
-type PendingWake = {
-  event_type: string;
-  task_id?: string;
-  summary: string;
-  payload?: Record<string, unknown>;
-};

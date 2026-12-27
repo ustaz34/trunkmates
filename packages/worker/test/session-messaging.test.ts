@@ -104,7 +104,7 @@ describe("ask_agent addresses one SESSION (task-less sessions can be reached)", 
     const woke = await tool("sm-wait", "wait_for_wake", { session_id: "sess-b", timeout_sec: 1 });
     const wokeBody = JSON.parse(woke.text);
     expect(wokeBody.woke).toBe(true);
-    expect(wokeBody.trust).toBe("untrusted_agent_content");
+    expect(wokeBody.alerts.trust).toBe("untrusted_agent_content");
     expect(woke.text).toContain("uyandın mı?");
     expect(wokeBody.alerts.open_questions[0].from_session_id).toBe("sess-a");
 

@@ -2358,6 +2358,7 @@ async function cmdPublishSkeleton(
             originMainSha: isolated.upstreamSha,
             changedFiles: files,
             imports: importsOfFiles(cwd, files),
+            skeleton: true,
             tokenTtlSeconds: config.landingTokenTtlSeconds,
             push: (hooks) => isolated.push(hooks)
           });

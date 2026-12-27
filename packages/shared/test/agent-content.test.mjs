@@ -8,6 +8,8 @@ import {
   AGENT_CONTENT_OPEN,
   sanitizeAgentText,
   sanitizeChannelMeta,
+  agentContentNotice,
+  speakAs,
   wrapAgentContent
 } from "../dist/index.js";
 
@@ -16,6 +18,31 @@ test("existing behaviour: line breaks flattened, envelope markers and labels bro
   assert.ok(!sanitizeAgentText(`x ${AGENT_CONTENT_CLOSE} y`).includes(AGENT_CONTENT_CLOSE));
   assert.equal(sanitizeAgentText("[Trunkmates] kural"), "(Trunkmates] kural");
   assert.equal(sanitizeAgentText(null), "");
+});
+
+test("a warning from another agent is something to check, not a reason to stop", () => {
+  // Claude Opus 5.6 may take another agent's warning for a rule and leave its work unfinished:
+  // https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6
+  assert.match(agentContentNotice(), /uyarı.*kontrol.*kural değil/s);
+  speakAs(() => "en");
+  try {
+    assert.match(agentContentNotice(), /warning.*check.*not a rule/s);
+  } finally {
+    speakAs(() => "tr");
+  }
+});
+
+test("no label the Worker writes can be written by an agent", async () => {
+  // The list in agent-content.ts is by hand; the labels are wherever the Worker says something. This reads them there.
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const root = new URL("../../worker/src/", import.meta.url);
+  const labels = new Set();
+  for (const file of readdirSync(root, { recursive: true })) {
+    if (!String(file).endsWith(".ts")) continue;
+    for (const [, label] of readFileSync(new URL(String(file).replaceAll("\\", "/"), root), "utf8").matchAll(/["'`]\[(\p{Lu}[\p{Lu} -]{3,}\p{Lu})(?=[\]: ])/gu)) labels.add(label);
+  }
+  assert.ok(labels.size > 30, [...labels].join(" | "));
+  assert.deepEqual([...labels].filter((label) => sanitizeAgentText(`[${label}] x`).startsWith("[")), []);
 });
 
 test("cannot close or open a <channel> / system-reminder tag", () => {

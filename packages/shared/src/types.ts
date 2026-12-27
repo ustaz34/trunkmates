@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const PROTOCOL_VERSION = "0.4.0" as const;
+export const PROTOCOL_VERSION = "0.5.0" as const;
 export const DEFAULT_LEASE_TTL_SECONDS = 900;
 export const DEFAULT_LANDING_TOKEN_TTL_SECONDS = 60;
 export const DEFAULT_ALARM_INTERVAL_MS = 60_000;
@@ -146,7 +146,17 @@ export type ContractRecord = {
   skeleton_landed: number;
   skeleton_sha: string | null;
   updated_at: number;
+  /** Where the work it describes will be (JSON list); the contract lands when they all have. */
+  files_json?: string | null;
 };
+
+/** A contract whose work has not landed, as the radar lists it. */
+export interface OpenContract {
+  contract_id: string;
+  version: number;
+  status: ContractStatus;
+  owner_task_id: string;
+}
 
 export type ContractSubscriber = {
   contract_id: string;
@@ -190,6 +200,8 @@ export type LandingQueueEntry = {
   token_expires_at: number | null;
   landed_sha: string | null;
   created_at: number;
+  /** 1: only the types of a contract landed (publish-skeleton). */
+  skeleton?: number;
 };
 
 export interface RadarSummary {
@@ -206,6 +218,8 @@ export interface RadarSummary {
    * An agent continues one with resume_task. Newest first, at most 20.
    */
   open_tasks: OpenTaskSummary[];
+  /** Contracts whose work has not landed, newest first. */
+  open_contracts?: OpenContract[];
   /**
    * Commit of the default branch the code map was last fully brought up to (set by
    * `trunkmates index` when the checkout is exactly that branch tip). null: never recorded.
@@ -239,6 +253,8 @@ export interface PreEditDecision {
   allowed: boolean;
   blocking_claims: SymbolClaim[];
   advisory_notes: string[];
+  /** Who holds the locks that stop the edit, without saying what to do about it. */
+  held_by?: string;
   hot_append_only: boolean;
   /** The file is open to the session, these symbols in it are not: only the hook knows what the edit says. */
   locked_elsewhere: SymbolClaim[];
@@ -413,6 +429,8 @@ export interface BrainAlertsEnvelope {
   events?: Array<{ id: string; event_type: string; from_session: string; summary: string }>;
   /** True when more is waiting than fits in one response. */
   more?: boolean;
+  /** What to do about them, in the brain's own words: handed on apart from the texts of other agents. */
+  advice?: string[];
 }
 
 /** State of the brain itself (`GET /api/:projectId/status`). */

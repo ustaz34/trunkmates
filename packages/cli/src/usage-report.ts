@@ -24,14 +24,19 @@ const NOTES: ReadonlyArray<readonly [string, string, string]> = [
   ["note:error_loop", "aynı hatada dönen ajan uyarıldı", "an agent going in circles was told so"],
   ["note:same_file", "aynı dosyada başka oturum olduğu söylendi", "another session in the same file was pointed out"],
   ["line_overlap", "aynı satırların değiştiği söylendi", "two sessions on the same lines were pointed out"],
+  ["note:file_in_use", "düzenlenen dosyayı kullanan iş söylendi", "work that uses the edited file was pointed out"],
+  ["note:file_in_change", "kullanılan dosyanın değişmekte olduğu söylendi", "a file in use that is being changed was pointed out"],
   ["interface_notice", "inen değişikliğin eldeki işi etkilediği söylendi", "a landed change that touches open work was pointed out"],
   ["note:edit_held", "kilitli dosyada düzenleme durduruldu", "an edit of a locked file was stopped"],
   ["note:deploy_held", "eş zamanlı yayın durduruldu", "a second deploy at the same time was stopped"],
   ["note:dead_end", "daha önce çıkmaz olan yol söylendi", "a way that had failed before was pointed out"],
+  ["note:undone", "geri alınan denemenin yazılması istendi", "a session was asked to write down a way that failed"],
   ["broken_checks", "inişten sonra bozulan denetim haber verildi", "a check that broke after a landing was reported"],
   ["note:message", "oturumlar arası mesaj iletildi", "messages between sessions were delivered"],
   ["note:answer", "mesaj yanıtı iletildi", "answers were delivered"],
+  ["note:contract_news", "yeni sözleşme çalışanlara duyuruldu", "a new contract was announced to those at work"],
   ["note:contract", "sözleşme değişikliği bildirildi", "contract changes were reported"],
+  ["note:awaited", "işi beklenen oturuma söylendi", "a session was told that others wait for its work"],
   ["work_backup", "kod yedeği alındı", "work was backed up"]
 ];
 

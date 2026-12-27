@@ -201,9 +201,9 @@ export function lineNotices(
       files: k.files.slice(0, 20),
       summary:
         say(
-          `Senin değiştirdiğin satırları ${who}${k.branch ? ` (${k.branch.slice(0, 80)})` : ""} da değiştirdi ve ikiniz de henüz indirmediniz; ikinci inen çakışır. ` +
-        `${k.lines.slice(0, MAX_TOLD).join(" | ")}${more}. ${k.owner ? "Devam etmeden ask_agent ile anlaşın." : `Onun kodunu görmek için: trunkmates recover ${task}`}`,
-          `${who}${k.branch ? ` (${k.branch.slice(0, 80)})` : ""} changed the lines you changed too, and neither of you has landed; whoever lands second gets a conflict. ${k.lines.slice(0, MAX_TOLD).join(" | ")}${more}. ${k.owner ? "Agree with ask_agent before you go on." : `To see that code: trunkmates recover ${task}`}`
+          `Senin değiştirdiğin satırları ${who}${k.branch ? ` (${k.branch.slice(0, 80)})` : ""} da değiştirdi: ` +
+        `${k.lines.slice(0, MAX_TOLD).join(" | ")}${more}`,
+          `${who}${k.branch ? ` (${k.branch.slice(0, 80)})` : ""} changed the lines you changed too: ${k.lines.slice(0, MAX_TOLD).join(" | ")}${more}`
         )
     };
   });

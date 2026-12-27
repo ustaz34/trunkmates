@@ -110,6 +110,7 @@ describe("publish-skeleton (#25)", () => {
       assert.equal(calls.find((c) => c.path === "landing/complete")?.body.status, "landed");
       assert.equal(calls.find((c) => c.path === "contracts/skeleton")?.body.skeleton_sha, git(origin, "rev-parse", "main"));
       assert.deepEqual(calls.find((c) => c.path === "landing/acquire")?.body.changed_files, ["shared/tipler/sözleşme.ts"]);
+      assert.equal(calls.find((c) => c.path === "landing/acquire")?.body.skeleton, true);
     } finally {
       server.closeAllConnections();
       server.close();

@@ -1,5 +1,5 @@
 import type { ErrorNote } from "../brain/errors.js";
-import { INTERFACE_NOTICE_KIND, readTouched } from "../brain/interface-notices.js";
+import { INTERFACE_NOTICE_KIND, type Neighbour, type Peer, readTouched } from "../brain/interface-notices.js";
 import {
   AGENT_CONTENT_CLOSE,
   agentContentNotice,
@@ -16,7 +16,8 @@ import {
   redactSensitiveContent,
   toRepoRelativePath,
   plural,
-  say
+  say,
+  type SymbolClaim
 } from "@agent-brain/shared";
 import type { ProjectBrainDO } from "../brain-do.js";
 import { type Inbox, type InboxAck } from "../brain/inbox.js";
@@ -66,9 +67,9 @@ function buildHookContext(
   const bytes = (s: string) => hookUtf8Encoder.encode(s).byteLength;
   const goal = opts.goal ?? "";
   const room = maxBytes - bytes(system) - bytes(goal) - bytes(notes) - agentEnvelopeOverheadBytes() - 8;
-  const { text, ack } = renderInbox(inbox, room);
+  const { text, ack, advice } = renderInbox(inbox, room);
   const agentBody = [goal, text, notes].filter(Boolean).join("\n\n");
-  return { context: [system, agentBody ? wrapAgentContent(agentBody) : ""].filter(Boolean).join("\n\n"), ack };
+  return { context: [system, ...advice, agentBody ? wrapAgentContent(agentBody) : ""].filter(Boolean).join("\n\n"), ack };
 }
 
 /** Room for lessons on top of the other notes: both at their full length. */
@@ -97,6 +98,23 @@ function formatLessons(lessons: Lesson[]): string[] {
     );
   });
 }
+
+const formatPeer = (p: Peer): string => {
+  const hours = Math.max(1, Math.round((Date.now() - p.touched_at) / 3_600_000));
+  const where = [p.branch, p.machine_label].filter(Boolean).map((x) => sanitizeAgentText(x!, { maxBytes: 80 })).join(", ");
+  const who = `'${sanitizeAgentText(p.session_id, { maxBytes: 128 })}'${where ? ` (${where})` : ""}`;
+  return say(`${who}, son ${hours} saat içinde`, `${who}, within the last ${hours} h`);
+};
+/** Our words around three that agents wrote. The hook script says it when the edit contains the name. */
+function lockedSymbolMessage(c: SymbolClaim): string {
+  const [who, what, intent] = [c.session_id, `${c.file_path}#${c.symbol_name}`, c.intent].map((x) => sanitizeAgentText(x, { maxBytes: 600 }));
+  return say(
+    `[KİLİTLİ] '${who}' oturumu '${what}' üzerinde kırıcı değişiklik yapıyor (Niyet: ${intent}) ve bu düzenleme o adı içeriyor. ` +
+      "Ona dokunmadan yap, `ask_agent` ile anlaş ya da gerekçe yazarak `override_claim` (file_path, symbol_name, reason) ile geç.",
+    `[EDIT HELD] Session '${who}' is making a breaking change to '${what}' (intent: ${intent}), and this edit contains that name. Do it without touching it, agree with \`ask_agent\`, or pass with \`override_claim\` (file_path, symbol_name, reason) and a reason.`
+  );
+}
+const formatNeighbour = (n: Neighbour): string => `${sanitizeAgentText(n.file, { maxBytes: 300 })}: ${formatPeer(n)}`;
 
 /** Our sentence, and apart from it what another session wrote down as the way past the error. */
 function formatErrorNote(note: ErrorNote | null): { system: string[]; agent: string[] } {
@@ -658,13 +676,30 @@ async function dispatchHook(
           `Şu an çalışılmayan açık görevler (${openTasks.length}${openTasks.length >= 20 ? "+" : ""}): ${openTasks
           .slice(0, 5)
           .map((t) => sanitizeAgentText(`${t.task_id} «${t.title.slice(0, 80)}» [${t.status}${t.looks_done ? ", işi indi: bitmiş görünüyor" : ""}${t.owner_silent_sec !== undefined ? `, sahibi ${Math.round(t.owner_silent_sec / 60)} dk'dır sessiz` : ""}]`))
-          .join("; ")}. Kullanıcı bunlardan birini sürdürmeni isterse resume_task(task_id, new_session_id) ile devral (sessiz ama kapanmamış sahibi olan için takeover=true gerekir); tam liste get_radar'da.`,
+          .join("; ")}.`,
           `Open tasks nobody is working on (${openTasks.length}${openTasks.length >= 20 ? "+" : ""}): ${openTasks
           .slice(0, 5)
           .map((t) => sanitizeAgentText(`${t.task_id} «${t.title.slice(0, 80)}» [${t.status}${t.looks_done ? ", its work landed: looks finished" : ""}${t.owner_silent_sec !== undefined ? `, its owner has been silent for ${Math.round(t.owner_silent_sec / 60)} min` : ""}]`))
-          .join("; ")}. If the user wants you to go on with one of them, take it over with resume_task(task_id, new_session_id) (one whose owner is silent but not closed needs takeover=true); get_radar has the full list.`
+          .join("; ")}.`
         )
       );
+      contextLines.push(
+        say(
+          "Aşağıda şu an kimsenin çalışmadığı açık görevler var. Kullanıcı birini sürdürmeni isterse resume_task(task_id, new_session_id) ile devral (sessiz ama kapanmamış sahibi olan için takeover=true gerekir); tam liste get_radar'da.",
+          "There are open tasks below that nobody is working on. If the user wants you to go on with one of them, take it over with resume_task(task_id, new_session_id) (one whose owner is silent but not closed needs takeover=true); get_radar has the full list."
+        )
+      );
+    }
+    const contracts = subagent ? [] : (reg.radar.open_contracts ?? []);
+    if (contracts.length > 0) {
+      const names = contracts.slice(0, 5).map((c) => sanitizeAgentText(`${c.contract_id} v${c.version}`, { maxBytes: 128 })).join(", ");
+      contextLines.push(
+        say(
+          "Aşağıda işi henüz inmemiş sözleşmeler var. İşin birine dayanıyorsa ya da onu değiştirecekse get_contracts ile oku, subscribe_contract ile izle.",
+          "There are contracts below whose work has not landed. If your work rests on one or is going to change it, read it with get_contracts and follow it with subscribe_contract."
+        )
+      );
+      agentLines.push(say(`İşi henüz inmemiş sözleşmeler (${contracts.length}): ${names}.`, `Contracts whose work has not landed (${contracts.length}): ${names}.`));
     }
     const notLive = subagent ? [] : await stub.forgottenDeploys(projectId);
     if (notLive.length > 0) {
@@ -673,11 +708,17 @@ async function dispatchHook(
           `Main'e indi ama yayınlanmadı (${notLive.length}): ${notLive
           .slice(0, 6)
           .map((d) => sanitizeAgentText(`${d.resource} (${d.sha.slice(0, 8)}, ${d.because})`))
-          .join("; ")}. Canlıda eski hâlleri çalışıyor olabilir; işin bunlara dokunuyorsa hesaba kat, yayın gerekiyorsa önce canlıdakiyle kıyasla.`,
+          .join("; ")}.`,
           `Landed on main but not deployed (${notLive.length}): ${notLive
           .slice(0, 6)
           .map((d) => sanitizeAgentText(`${d.resource} (${d.sha.slice(0, 8)}, ${d.because})`))
-          .join("; ")}. The old versions may still be live; keep that in mind if your work touches them, and compare with what is live before you deploy.`
+          .join("; ")}.`
+        )
+      );
+      contextLines.push(
+        say(
+          "Aşağıda main'e inmiş ama yayınlanmamış iş var. Canlıda eski hâlleri çalışıyor olabilir; işin bunlara dokunuyorsa hesaba kat, yayın gerekiyorsa önce canlıdakiyle kıyasla.",
+          "There is work below that landed on main but was not deployed. The old versions may still be live; keep that in mind if your work touches them, and compare with what is live before you deploy."
         )
       );
     }
@@ -796,14 +837,7 @@ async function dispatchHook(
       );
     }
     if (bundle.peers.length > 0) {
-      const who = bundle.peers.map((p) => {
-        const hours = Math.max(1, Math.round((Date.now() - p.touched_at) / 3_600_000));
-        const where = [p.branch, p.machine_label].filter(Boolean).map((x) => sanitizeAgentText(x!, { maxBytes: 80 })).join(", ");
-        return say(
-          `'${sanitizeAgentText(p.session_id, { maxBytes: 128 })}'${where ? ` (${where})` : ""}, son ${hours} saat içinde`,
-          `'${sanitizeAgentText(p.session_id, { maxBytes: 128 })}'${where ? ` (${where})` : ""}, within the last ${hours} h`
-        );
-      });
+      const who = bundle.peers.map(formatPeer);
       systemNotes.push(say(
         "[AYNI DOSYA] Bu dosyada başka oturumun da inmemiş değişikliği var (aşağıda). Aynı yeri değiştireceksen önce ask_agent ile sor.",
         "[SAME FILE] Another session also has changes in this file that have not landed (below). If you are going to change the same place, ask with ask_agent first."
@@ -814,19 +848,22 @@ async function dispatchHook(
         `With changes in '${sanitizeAgentText(filePath, { maxBytes: 300 })}' that have not landed: ${who.join("; ")}`
       ));
     }
+    if (bundle.users.length > 0) {
+      systemNotes.push(say(
+        "[KULLANILAN DOSYA] Başka bir oturumun inmemiş işi bu dosyayı kullanıyor (aşağıda). Dışarıya açık bir adı, parametreyi ya da dönen değeri değiştireceksen önce yeni hâlini publish_contract ile yaz ya da ask_agent ile sor. Yalnız içini değiştiriyorsan devam et.",
+        "[FILE IN USE] Another session's work that has not landed uses this file (below). If you are going to change a name it exports, a parameter or a return value, write the new shape with publish_contract first, or ask with ask_agent. If you only change the inside, go on."
+      ));
+      peerNotes.push(say(
+        `'${sanitizeAgentText(filePath, { maxBytes: 300 })}' dosyasını kullanan: ${bundle.users.map(formatNeighbour).join("; ")}`,
+        `Using '${sanitizeAgentText(filePath, { maxBytes: 300 })}': ${bundle.users.map(formatNeighbour).join("; ")}`
+      ));
+    }
     const agentAdvisoryNotes = [...peerNotes, ...decision.advisory_notes.map((n) => sanitizeAgentText(n))];
     const impactContext = impact ? formatImpactRadarContext(impact) : "";
 
     if (blocked) {
-      const denyMessage = sanitizeAgentText(
-        decision.deny_message ??
-          foreignBlocking
-            .map((c) => say(
-              `'${c.session_id}' oturumu '${c.file_path}#${c.symbol_name}' üzerinde kırıcı kilit tutuyor.`,
-              `Session '${c.session_id}' holds a breaking lock on '${c.file_path}#${c.symbol_name}'.`
-            ))
-            .join(" ")
-      );
+      // Our words: checkPreEdit cleans what agents wrote in it. Cleaned as a whole it would lose our own label.
+      const denyMessage = decision.deny_message ?? "";
       const lockIntents = foreignBlocking
         .map((c) => `${say("Kilit sahibinin niyeti", "What the lock is for")} (${sanitizeAgentText(c.session_id)}): ${sanitizeAgentText(c.intent)}`)
         .join("\n");
@@ -864,13 +901,7 @@ async function dispatchHook(
         ? {
             locked_symbols: locked.map((c) => ({
               symbol_name: c.symbol_name,
-              message: sanitizeAgentText(
-                say(
-                  `[KİLİTLİ] '${c.session_id}' oturumu '${c.file_path}#${c.symbol_name}' üzerinde kırıcı değişiklik yapıyor (Niyet: ${c.intent}) ve bu düzenleme o adı içeriyor. ` +
-                  "Ona dokunmadan yap, `ask_agent` ile anlaş ya da gerekçe yazarak `override_claim` (file_path, symbol_name, reason) ile geç.",
-                  `[EDIT HELD] Session '${c.session_id}' is making a breaking change to '${c.file_path}#${c.symbol_name}' (intent: ${c.intent}), and this edit contains that name. Do it without touching it, agree with \`ask_agent\`, or pass with \`override_claim\` (file_path, symbol_name, reason) and a reason.`
-                )
-              )
+              message: lockedSymbolMessage(c)
             }))
           }
         : {}),
@@ -1038,7 +1069,7 @@ async function dispatchHook(
 
     // A Bash edit cannot be stopped beforehand: report locks it ran over, after the fact.
     const deploy = readDeployEnd(body);
-    const { inbox, decisions: checks, turn: res, lessons } = await stub.postToolStep({
+    const { inbox, decisions: checks, turn: res, lessons, sources, undone } = await stub.postToolStep({
       ...who,
       ...(deploy.resources.length > 0 ? { deploy } : {}),
       touched,
@@ -1059,7 +1090,7 @@ async function dispatchHook(
         const foreign = d.blocking_claims.filter((c) => familyRoot(c.session_id) !== callerRoot);
         if (!d.allowed && foreign.length > 0) {
           lockParts.push(
-            sanitizeAgentText(d.deny_message ?? foreign.map((c) => `${c.file_path}#${c.symbol_name}`).join(", "))
+            d.held_by ?? foreign.map((c) => sanitizeAgentText(`${c.file_path}#${c.symbol_name}`)).join(", ")
           );
         }
       }
@@ -1073,6 +1104,20 @@ async function dispatchHook(
       }
     }
 
+    if (sources.length > 0) {
+      systemParts.push(say(
+        "[DEĞİŞMEKTE OLAN DOSYA] Kullandığın bir dosyayı başka bir oturum değiştiriyor ve henüz indirmedi (aşağıda); sende eski hâli var. Dışarıya açık bir adı değişecekse bunu ask_agent ile sor; sözleşmesi varsa subscribe_contract ile izle.",
+        "[FILE BEING CHANGED] Another session is changing a file you use and has not landed it yet (below); you have the old version. Ask with ask_agent whether something it exports is going to change; if there is a contract for it, follow it with subscribe_contract."
+      ));
+      lockParts.push(say(`Değişmekte olan: ${sources.map(formatNeighbour).join("; ")}`, `Being changed: ${sources.map(formatNeighbour).join("; ")}`));
+    }
+    if (undone.length > 0) {
+      const files = undone.map((f) => sanitizeAgentText(f, { maxBytes: 200 })).join(", ");
+      systemParts.push(say(
+        `[GERİ ALINAN DENEME] Aynı hata yinelendikten sonra şu dosyalardaki değişikliğini geri aldın: ${files}. Yaklaşımın kendisi yürümüyorsa report_dead_end ile yaz (belirti, denediğin, neden olmadığı); bu dosyaları açan sonraki oturum aynı yola girmez. Yalnız baştan başlıyorsan geç.`,
+        `[ATTEMPT UNDONE] After the same error came again you undid your changes in: ${files}. If the approach itself does not work, write it down with report_dead_end (symptom, what you tried, why it failed), and the next session that opens these files does not go the same way. If you are only starting over, go on.`
+      ));
+    }
     systemParts.push(...errorNote.system);
     if (lessons.length > 0) systemParts.push(lessonsNote());
     const { context, ack } = buildHookContext(systemParts, [...errorNote.agent, truncateUtf8(lockParts.join("\n\n"), AGENT_NOTES_MAX_BYTES), ...formatLessons(lessons)], inbox, {

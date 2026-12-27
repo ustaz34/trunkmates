@@ -2,14 +2,14 @@ import { redactSecrets, redactSecretsDeep, plural, say } from "@agent-brain/shar
 import { INTERFACE_NOTICE_KIND, moveTouched } from "./interface-notices.js";
 import { forgetLineChanges, lineNotices, readLineChanges, saveLineChanges } from "./line-overlap.js";
 import { countUse } from "./usage.js";
-import { BrainMemory } from "./memory.js";
+import { BrainDependents } from "./dependents.js";
 import {
   type TaskTextKind,
   ensureSessionTask,
   readTaskText,
   saveTaskText
 } from "./continuity.js";
-import { currentReceiver, familyOf, joinTaskIfNone, moveMail } from "./inbox.js";
+import { currentReceiver, familyOf, hasOtherWork, joinTaskIfNone, moveMail } from "./inbox.js";
 import { OWNER_GONE_MS } from "./sessions.js";
 import {
   type BrainEvent,
@@ -67,7 +67,7 @@ export interface SaveHandoffResult {
   notes?: string[];
 }
 
-export class BrainHandoff extends BrainMemory {
+export class BrainHandoff extends BrainDependents {
   // ---------------------------------------------------------------------------
   // 5. Seamless Handoff, Verbatim Tail & Patch Storage (R2 + Gzip SQLite Fallback)
   // ---------------------------------------------------------------------------
@@ -368,7 +368,22 @@ export class BrainHandoff extends BrainMemory {
       });
     }
 
+    if (input.status === "landed") await this.taskClosed(projectId, input.task_id, input.session_id ?? "brain", existing?.status !== "landed", now);
+
     return { ok: true, saved: { task, patch_ref: patchRef, ...(notes.length > 0 ? { notes } : {}) } };
+  }
+
+  /**
+   * Closed by hand: its contracts are done with it, and whoever waited for either goes on. A task that a
+   * commit had closed already (`first` false) may have left some of them open.
+   */
+  private async taskClosed(projectId: string, taskId: string, by: string, first: boolean, now: number): Promise<void> {
+    const { landed } = this.landContracts({ task_id: taskId, how: "closed", files: [], now });
+    const done = [...(first ? [taskId] : []), ...landed];
+    if (done.length === 0) return;
+    const unlocked = await this.unlockDependents({ projectId, done, from_session: by, payload: { unlocked_by_task: taskId, landed_contracts: landed }, now });
+    await this.tellContractsLanded({ projectId, contracts: landed, unlocked: unlocked.tasks, from_session: by });
+    await this.startWakes(unlocked.wakes);
   }
 
   async recordToolTurn(input: {
@@ -572,7 +587,7 @@ export class BrainHandoff extends BrainMemory {
   }
 
   /** The session's task, opened here when it has none and the project allows it (continuity.ts). */
-  private async ownSessionTask(input: { projectId: string; session_id: string; task_id?: string; summary?: string }): Promise<string | null> {
+  protected async ownSessionTask(input: { projectId: string; session_id: string; task_id?: string; summary?: string }): Promise<string | null> {
     const projectId = this.ensureProjectId(input.projectId);
     // A task id from the environment may name a task that is unknown here or belongs to somebody else by now.
     const known = input.task_id
@@ -701,7 +716,7 @@ export class BrainHandoff extends BrainMemory {
         event_type: "INTERFACE_CHANGED",
         target_scope: input.session_id,
         summary: n.summary,
-        payload: { kind: INTERFACE_NOTICE_KIND, files: n.files }
+        payload: { kind: INTERFACE_NOTICE_KIND, notice: "same_lines", files: n.files }
       });
     }
   }
@@ -828,6 +843,13 @@ export class BrainHandoff extends BrainMemory {
         now
       );
       moveTouched(this.ctx.storage.sql, prevOwner, newSessionId);
+      this.ctx.storage.sql.exec(
+        "UPDATE contracts SET published_by = ?1 WHERE published_by = ?2 AND (owner_task_id = ?3 OR ?4 = 0)",
+        familyOf(newSessionId),
+        familyOf(prevOwner),
+        input.task_id,
+        hasOtherWork(this.ctx.storage.sql, prevOwner, input.task_id) ? 1 : 0
+      );
       moveMail(this.ctx.storage.sql, prevOwner, newSessionId, input.task_id, now);
     } else {
       this.ctx.storage.sql.exec(

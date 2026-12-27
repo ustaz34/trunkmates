@@ -1,6 +1,8 @@
 import { releaseDeploys } from "./deploys.js";
 import { familyOf } from "./inbox.js";
-import { redactSecrets, redactSecretsDeep, say } from "@agent-brain/shared";
+import { NOT_A_COPY } from "./notices.js";
+import { DAY_MS } from "./retention.js";
+import { redactSecrets, redactSecretsDeep, sanitizeAgentText, say } from "@agent-brain/shared";
 import { BrainBase } from "./base.js";
 import {
   type BrainEvent,
@@ -9,6 +11,7 @@ import {
   type ClaimSeverity,
   type LandingQueueEntry,
   type MemoryItem,
+  type OpenContract,
   type OpenTaskSummary,
   type PreEditDecision,
   type RadarSummary,
@@ -23,6 +26,8 @@ import {
 
 /** An owner without a heartbeat for this long is treated as gone. */
 export const OWNER_GONE_MS = 24 * 60 * 60 * 1000;
+/** An open contract nobody has touched for this long is no news to a new session; get_contracts lists it. */
+const CONTRACT_NEWS_DAYS = 30;
 
 export class BrainSessions extends BrainBase {
   /** A task is "known" when a task row exists or a session is registered on it. */
@@ -129,7 +134,7 @@ export class BrainSessions extends BrainBase {
     let recentEvents = this.ctx.storage.sql
       .exec<BrainEvent & { one: number }>(
         `SELECT e.*, EXISTS(SELECT 1 FROM sessions WHERE session_id = e.target_scope) OR EXISTS(SELECT 1 FROM tasks WHERE task_id = e.target_scope) AS one
-         FROM events e ORDER BY e.created_at DESC LIMIT 25`
+         FROM events e WHERE ${NOT_A_COPY} ORDER BY e.created_at DESC LIMIT 25`
       )
       .toArray()
       .map(({ one, ...e }) => (one ? { ...e, addressed: true as const } : e));
@@ -164,6 +169,12 @@ export class BrainSessions extends BrainBase {
       recent_events: recentEvents,
       landing_queue: landingQueue,
       open_tasks: this.listOpenTasks(activeSessions),
+      open_contracts: this.ctx.storage.sql
+        .exec<Record<keyof OpenContract, SqlStorageValue>>(
+          "SELECT contract_id, version, status, owner_task_id FROM contracts WHERE status != 'landed' AND updated_at > ? ORDER BY updated_at DESC LIMIT 20",
+          now - CONTRACT_NEWS_DAYS * DAY_MS
+        )
+        .toArray() as unknown as OpenContract[],
       code_map_sha: this.getMeta("code_map_sha"),
       generated_at: now
     };
@@ -533,14 +544,13 @@ export class BrainSessions extends BrainBase {
         intent: c.intent,
         expires_at: c.expires_at
       }));
+      const plain = (text: string) => sanitizeAgentText(text, { maxBytes: 300 });
       const holders = denied
-        .map(
-          (d) =>
-            say(
-              `'${d.holder_session_id}' (${d.holder_machine_label ?? "ajan"}) '${d.file_path}#${d.symbol_name}' kilidini ${new Date(d.expires_at).toISOString()} tarihine kadar tutuyor`,
-              `'${d.holder_session_id}' (${d.holder_machine_label ?? "agent"}) holds the lock on '${d.file_path}#${d.symbol_name}' until ${new Date(d.expires_at).toISOString()}`
-            )
-        )
+        .map((d) => {
+          const [who, what, until] = [plain(d.holder_session_id), plain(`${d.file_path}#${d.symbol_name}`), new Date(d.expires_at).toISOString()];
+          const on = plain(d.holder_machine_label ?? say("ajan", "agent"));
+          return say(`'${who}' (${on}) '${what}' kilidini ${until} tarihine kadar tutuyor`, `'${who}' (${on}) holds the lock on '${what}' until ${until}`);
+        })
         .join("; ");
       return {
         allowed: false,
@@ -549,6 +559,7 @@ export class BrainSessions extends BrainBase {
         hot_append_only: hotAppendOnly,
         locked_elsewhere: lockedElsewhere,
         denied,
+        held_by: holders,
         deny_message:
           say(
             `[KİLİTLİ] ${holders}. Sahibi çöktüyse veya işi bittiyse: sahibi \`release_claims\` ile bırakabilir; ` +
@@ -737,6 +748,11 @@ export class BrainSessions extends BrainBase {
       .toArray()[0];
     if (!row || (sessionId && familyOf(row.owner) === familyOf(sessionId))) return null;
     return row.owner;
+  }
+
+  /** Neither closed nor handed over, and heard from within a day. */
+  protected isLive(sessionId: string, now: number): boolean {
+    return this.ctx.storage.sql.exec("SELECT 1 FROM sessions WHERE session_id = ? AND status NOT IN ('handed_off', 'closed') AND last_heartbeat > ?", sessionId, now - OWNER_GONE_MS).toArray().length > 0;
   }
 
   /** A live session at work on this task, when the one that asks (or its subagent) is not on the task itself. */

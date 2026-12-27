@@ -90,7 +90,7 @@ describe("two sessions on the same lines", () => {
     const told = await next("k-two");
     expect(told).toContain("readToken");
     expect(told).not.toContain(key);
-    expect(told).toContain(`trunkmates recover ${task_id}`);
+    expect(told).toMatch(new RegExp(`trunkmates recover[^]*${task_id}`));
     const sql = <T,>(fn: (sql: SqlStorage) => T) => runInDurableObject(env.PROJECT_BRAIN.getByName(P), (_o, s) => fn(s.storage.sql));
     expect(JSON.stringify(await sql((q) => q.exec("SELECT * FROM work_lines").toArray()))).not.toContain(key);
     // Two tasks of one session are one pair of hands.

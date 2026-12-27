@@ -107,6 +107,10 @@ export function currentReceiver(sql: SqlStorage, sessionId: string): string {
   return id;
 }
 
+/** A session that gives one task away and still has another goes on, with everything that is not that task's. */
+export const hasOtherWork = (sql: SqlStorage, sessionId: string, taskId: string): boolean =>
+  sql.exec("SELECT 1 FROM tasks WHERE owner_session_id = ? AND task_id != ? AND status != 'landed' LIMIT 1", sessionId, taskId).toArray().length > 0;
+
 /**
  * The task moved to another session, and what was waiting unread moves with it. Mail addressed to the
  * previous session itself stays with it while it still has other open work.
@@ -118,8 +122,7 @@ export function moveMail(sql: SqlStorage, from: string, to: string, taskId: stri
     "UPDATE agent_messages SET delivered_to_target = 0, target_offers = 0 WHERE status = 'open' AND to_session_id IS NULL AND to_task_id = ?",
     taskId
   );
-  const busy =
-    sql.exec("SELECT 1 FROM tasks WHERE owner_session_id = ? AND task_id != ? AND status != 'landed' LIMIT 1", from, taskId).toArray().length > 0;
+  const busy = hasOtherWork(sql, from, taskId);
   if (!busy) {
     sql.exec(
       `UPDATE agent_messages SET to_session_id = ?1, delivered_to_target = 0, target_offers = 0

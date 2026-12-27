@@ -1,5 +1,6 @@
 import { normalizeRepoPath, plural, say } from "@agent-brain/shared";
 import { familyOf } from "./inbox.js";
+import { buildFtsPhrase } from "../memory/lexical.js";
 import { DAY_MS } from "./retention.js";
 
 /**
@@ -31,6 +32,8 @@ const MAX_IMPORTS_PER_FILE = 200;
 const MAX_NAMES_PER_IMPORT = 100;
 /** The same change is reported once: `land` and a later `index --since-brain` both see it. */
 export const CHANGE_MEMORY_DAYS = 14;
+/** An error and the undo that follows it belong to one attempt within this time. */
+const ATTEMPT_MS = 2 * 60 * 60_000;
 const MAX_CHANGES_IN_NOTICE = 3;
 /** Below the 100 bound parameters one Durable Object query may have. */
 const MAX_ALIASES = 90;
@@ -152,11 +155,92 @@ export function newPeers(sql: SqlStorage, sessionId: string, filePath: string, n
   return peers;
 }
 
+/** Another session whose unlanded work meets this one's through an import; `file` is the file on its side. */
+export interface Neighbour extends Peer {
+  file: string;
+}
+const MAX_NEIGHBOURS = 3;
+/** Asked at every edit, so its cost may not grow with the project: only the files changed last. What lands leaves the table. */
+const RECENT_FILES = `(SELECT session_id, touched_at, file_path, imports_json FROM session_files WHERE touched_at > ? ORDER BY touched_at DESC LIMIT 300)`;
+/** Kept beside the notes about sessions in the same file: each pair of a file and a session is told once. */
+const isTold = (sql: SqlStorage, me: string, note: string, other: string): boolean =>
+  sql.exec("SELECT 1 FROM peer_notes WHERE session_id = ? AND file_path = ? AND other_session = ?", me, note, other).toArray().length > 0;
+const untold = (sql: SqlStorage, me: string, note: string, other: string, now: number): boolean => {
+  if (isTold(sql, me, note, other)) return false;
+  sql.exec("INSERT INTO peer_notes (session_id, file_path, other_session, created_at) VALUES (?, ?, ?, ?)", me, note, other, now);
+  return true;
+};
+
+/** Who uses `filePath` in work that has not landed: asked before this session edits it. */
+export function newUsers(sql: SqlStorage, sessionId: string, filePath: string, now: number): Neighbour[] {
+  const me = familyOf(sessionId);
+  const key = moduleKey(filePath);
+  const name = key.split("/").pop();
+  if (!name || !SOURCE_EXT.test(filePath)) return [];
+  const out: Neighbour[] = [];
+  const named = new Map<string, string[]>();
+  for (const r of sql
+    .exec<Record<keyof Peer | "file" | "imports_json", SqlStorageValue>>(
+      `SELECT f.session_id, f.touched_at, f.file_path AS file, f.imports_json, s.branch, s.machine_label FROM ${RECENT_FILES} f
+       JOIN sessions s ON s.session_id = f.session_id
+       WHERE f.session_id <> ? AND f.file_path <> ? AND instr(f.imports_json, ?) > 0 ORDER BY f.touched_at DESC`,
+      now - TOUCH_DAYS * DAY_MS,
+      me,
+      filePath,
+      name
+    )
+    .toArray() as unknown as Array<Neighbour & { imports_json: string }>) {
+    const { imports_json, ...neighbour } = r;
+    if (out.length >= MAX_NEIGHBOURS || out.some((o) => o.session_id === r.session_id) || isTold(sql, me, `users:${filePath}`, r.session_id)) continue;
+    const uses = (parseImports(imports_json) ?? []).some(([spec]) => specifierMeans(r.file, spec, key) && isNearest(sql, r.file, spec, filePath, named));
+    if (uses && untold(sql, me, `users:${filePath}`, r.session_id, now)) out.push(neighbour);
+  }
+  return out;
+}
+
+/** What the files this session just edited use and another session is changing. */
+export function newSources(sql: SqlStorage, sessionId: string, files: TouchedFile[], now: number): Neighbour[] {
+  const uses = files.flatMap((f) => (f.imports ?? []).map(([spec]) => ({ from: normalizeRepoPath(f.path), spec })));
+  if (uses.length === 0) return [];
+  const me = familyOf(sessionId);
+  const mine = new Set(files.map((f) => normalizeRepoPath(f.path)));
+  const out: Neighbour[] = [];
+  const named = new Map<string, string[]>();
+  for (const r of sql
+    .exec<{ session_id: string; touched_at: number; file: string }>(
+      `SELECT session_id, touched_at, file_path AS file FROM ${RECENT_FILES} WHERE session_id <> ? ORDER BY touched_at DESC`,
+      now - TOUCH_DAYS * DAY_MS,
+      me
+    )
+    .toArray()) {
+    if (out.length >= MAX_NEIGHBOURS) break;
+    if (mine.has(r.file) || !SOURCE_EXT.test(r.file)) continue;
+    const key = moduleKey(r.file);
+    if (isTold(sql, me, `source:${r.file}`, r.session_id)) continue;
+    if (!uses.some((u) => specifierMeans(u.from, u.spec, key) && isNearest(sql, u.from, u.spec, r.file, named))) continue;
+    const other = sql.exec<{ branch: string | null; machine_label: string | null }>("SELECT branch, machine_label FROM sessions WHERE session_id = ?", r.session_id).toArray()[0];
+    if (other && untold(sql, me, `source:${r.file}`, r.session_id, now)) out.push({ ...r, ...other });
+  }
+  return out;
+}
+
+/** Files this session changed and has put back after one error kept coming: maybe a way others should not go. */
+export function undoneAttempt(sql: SqlStorage, sessionId: string, files: string[], now: number): string[] {
+  if (files.length === 0) return [];
+  const again = sql.exec("SELECT 1 FROM error_sessions WHERE session_id = ? AND repeats >= 2 AND last_at > ? LIMIT 1", sessionId, now - ATTEMPT_MS).toArray().length > 0;
+  if (!again) return [];
+  const me = familyOf(sessionId);
+  return files
+    .map(normalizeRepoPath)
+    .filter((f) => sql.exec("SELECT 1 FROM session_files WHERE session_id = ? AND file_path = ?", me, f).toArray().length > 0 && untold(sql, me, `undone:${f}`, me, now))
+    .slice(0, 5);
+}
+
 /**
  * "@/lib/pay" in a repository of several packages names a file in each of them: the one nearest to the
  * importing file is meant. False when the map has a nearer one than `target`.
  */
-function isNearest(sql: SqlStorage, fromFile: string, spec: string, target: string): boolean {
+function isNearest(sql: SqlStorage, fromFile: string, spec: string, target: string, named: Map<string, string[]>): boolean {
   if (/^\.\.?(\/|$)/.test(spec) || (/\.py$/i.test(fromFile) && spec.startsWith("."))) return true;
   const shared = (p: string): number => {
     const a = p.split("/");
@@ -168,10 +252,27 @@ function isNearest(sql: SqlStorage, fromFile: string, spec: string, target: stri
   const last = moduleKey(spec).split(/[/.]/).filter(Boolean).pop();
   if (!last) return true;
   const mine = shared(target);
-  return !sql
-    .exec<{ path_or_name: string }>("SELECT path_or_name FROM code_nodes WHERE node_type = 'file' AND instr(path_or_name, ?) > 0 LIMIT 2000", `/${last}`)
+  // A nearer file shares at least one more folder with the importing one.
+  const folder = fromFile.split("/").slice(0, -1).slice(0, mine + 1);
+  if (folder.length <= mine) return true;
+  const key = `${folder.join("/")}|${last}`;
+  let alike = named.get(key);
+  if (!alike) named.set(key, (alike = filesNamed(sql, folder.join("/"), last)));
+  return !alike.some((f) => shared(f) > mine && specifierMeans(fromFile, spec, moduleKey(f)));
+}
+
+/** From the word index: reading every path would cost as much as the map is large, at every edit. */
+function filesNamed(sql: SqlStorage, folder: string, name: string): string[] {
+  const words = (text: string) => buildFtsPhrase(text, 40, 1)?.replace(/\*$/, "");
+  const [start, phrase] = [words(folder), words(name)];
+  if (!phrase) return [];
+  return sql
+    .exec<{ path_or_name: string }>(
+      "SELECT path_or_name FROM code_nodes WHERE node_type = 'file' AND rowid IN (SELECT rowid FROM code_fts WHERE code_fts MATCH ? LIMIT 200)",
+      `${start ? `({name} : ^${start}) AND ` : ""}({name} : ${phrase})`
+    )
     .toArray()
-    .some((f) => shared(f.path_or_name) > mine && specifierMeans(fromFile, spec, moduleKey(f.path_or_name)));
+    .map((r) => r.path_or_name);
 }
 
 export interface InterfaceNotice {
@@ -283,6 +384,7 @@ export function interfaceNotices(
   if (touched.length === 0) return [];
 
   const hits = new Map<string, { lines: string[]; files: Set<string> }>();
+  const named = new Map<string, string[]>();
   for (const change of fresh) {
     const aliases = aliasesOf(sql, change);
     const keys = aliases.map(moduleKey);
@@ -304,7 +406,7 @@ export function interfaceNotices(
       else if (t.imports === null) {
         if (mapped.has(`file:${t.file_path}`)) used = all;
       } else {
-        const direct = t.imports.filter(([spec]) => keys.some((k, i) => specifierMeans(t.file_path, spec, k) && isNearest(sql, t.file_path, spec, aliases[i]!)));
+        const direct = t.imports.filter(([spec]) => keys.some((k, i) => specifierMeans(t.file_path, spec, k) && isNearest(sql, t.file_path, spec, aliases[i]!, named)));
         if (direct.length > 0) {
           used = direct.some(([, names]) => names === null) ? all : all.filter((n) => direct.some(([, names]) => names!.includes(n)));
           if (used.length === 0 && !change.deleted) used = null;
@@ -328,7 +430,7 @@ export function interfaceNotices(
         .map((n) => `${n.name} ${n.kind === "removed" ? say("kaldırıldı", "removed") : say(`değişti (${n.detail.slice(0, 110)})`, `changed (${n.detail.slice(0, 110)})`)}`);
       const more = s.names.size - what.length;
       const mine = s.files.slice(0, 2).join(", ") + (s.files.length > 2 ? ` +${s.files.length - 2}` : "");
-      const text = [change.deleted ? say("dosya silindi", "file deleted") : "", ...(change.deleted ? [] : what), !change.deleted && more > 0 ? `+${more} ad` : ""].filter(Boolean).join(", ");
+      const text = [change.deleted ? say("dosya silindi", "file deleted") : "", ...(change.deleted ? [] : what), !change.deleted && more > 0 ? say(`+${more} ad`, `+${plural(more, "more name")}`) : ""].filter(Boolean).join(", ");
       const h = hits.get(session) ?? { lines: [], files: new Set<string>() };
       h.lines.push(say(`${change.path} (senin dosyan: ${mine}): ${text}`, `${change.path} (your file: ${mine}): ${text}`));
       s.files.forEach((f) => h.files.add(f));
@@ -339,10 +441,10 @@ export function interfaceNotices(
     session_id,
     files: [...h.files].slice(0, 20),
     summary: say(
-      `Ana dala inen değişiklik elindeki işe dokunuyor; dalını güncelleyip uyarla. ${h.lines.slice(0, MAX_CHANGES_IN_NOTICE).join(" | ")}${
+      `${h.lines.slice(0, MAX_CHANGES_IN_NOTICE).join(" | ")}${
       h.lines.length > MAX_CHANGES_IN_NOTICE ? ` | +${h.lines.length - MAX_CHANGES_IN_NOTICE} dosya daha` : ""
     }`,
-      `A change that landed on the main branch touches your open work; update your branch and adapt. ${h.lines.slice(0, MAX_CHANGES_IN_NOTICE).join(" | ")}${h.lines.length > MAX_CHANGES_IN_NOTICE ? ` | +${plural(h.lines.length - MAX_CHANGES_IN_NOTICE, "more file")}` : ""}`
+      `${h.lines.slice(0, MAX_CHANGES_IN_NOTICE).join(" | ")}${h.lines.length > MAX_CHANGES_IN_NOTICE ? ` | +${plural(h.lines.length - MAX_CHANGES_IN_NOTICE, "more file")}` : ""}`
     )
   }));
 }

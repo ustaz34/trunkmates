@@ -3,10 +3,12 @@
 </p>
 
 <p align="center">
+  <a href="#what-an-agent-sees-and-when">What it does</a> &nbsp;|&nbsp;
   <a href="#install">Install</a> &nbsp;|&nbsp;
   <a href="#daily-use">Daily use</a> &nbsp;|&nbsp;
   <a href="#security">Security</a> &nbsp;|&nbsp;
   <a href="#cost">Cost</a> &nbsp;|&nbsp;
+  <a href="docs/guide.md">Guide</a> &nbsp;|&nbsp;
   <a href="README.tr.md">Türkçe</a>
 </p>
 
@@ -22,12 +24,89 @@ Trunkmates connects the coding agents that work on one repository: the sessions 
 | When you run several agents | With Trunkmates |
 | --- | --- |
 | Each session makes the mistake another one made yesterday. | What one agent learns is stored once and shown to the others when they edit the file it is about, or when you write about it. |
-| Two sessions change the same function and find out at the merge. | Before an edit, an agent is told who else works on that file or symbol and what the change affects. A symbol someone locked cannot be changed by accident. |
+| The same error costs every session half an hour. | The fix one session found is shown to the next one as soon as the error appears. |
+| Two sessions change the same function and find out at the merge. | Before an edit, an agent is told who else works on that file and whose unfinished work uses it. If both change the same lines, they hear of it long before the merge. |
+| Two sides of one job are written at the same time and do not fit together. | One agent publishes a contract: what its API will look like. The others see it without asking, follow it, and hear of every change. |
 | A usage limit hits in the middle of the work. | Another session takes the task over at the same step, on any machine. Code that was not pushed yet is backed up while you work. |
 | Two landings push over each other. | `trunkmates land` runs the tests of what you changed and pushes, one landing at a time. No pull request needed. |
 | An agent makes a red test pass by weakening it. | A landing that deletes, skips or empties a test stops until you agree. |
 | Two agents deploy the same thing at once. | The second one is stopped and told who is deploying. So is an old checkout that would take back a newer deploy. |
-| You carry messages between terminals. | One session asks another. An idle session is woken for the answer. |
+| You carry messages between terminals, and answer the same question in three of them. | One session asks another, and an idle session is woken for the answer. A question you have already answered comes with that answer. |
+
+## An example: two agents, one job
+
+You ask one session for an orders API and another for the page that shows the orders. Both start at the same time.
+
+1. **The API session** writes down what it is going to build before it builds it:
+
+   ```
+   publish_contract("orders-api", "GET /orders → { id, total }[]", files: ["api/orders.ts"])
+   ```
+
+2. **The page session** did not ask for anything. At its next step it reads:
+
+   ```
+   [CONTRACT PUBLISHED] Another session announced what something it is going to write will look like (below).
+   If your work will rest on it, follow it with subscribe_contract and you see every change by itself; …
+   … 'orders-api' v1 …: GET /orders → { id, total }[]
+   ```
+
+   It follows the contract, says that it cannot land without it, and starts on the page.
+
+3. The API session finds out that `total` has to be in cents and publishes version 2. The page session reads `[CONTRACT UPDATED]` and changes its code now, not after a failed merge.
+
+4. The page is ready first. `trunkmates land` does not let it in yet, because the API it calls is not on the main branch. The API session reads `[WORK WAITS FOR YOURS]`.
+
+5. `api/orders.ts` lands. The contract closes by itself, the page session reads `[READY TO LAND]`, and lands.
+
+You typed two messages. Without a contract, word would still have gone out the moment one of them edited a file the other uses. The contract does it while that file does not exist yet.
+
+## What an agent sees, and when
+
+An agent does not remember thirty tools, and it should not have to. The hooks watch what it does and say one short thing at the moment it matters, once. When there is nothing to say, they say nothing.
+
+| Moment | What the agent is told |
+| --- | --- |
+| The session opens | The job it was given, who is working on what, contracts that are open, unfinished tasks it could take over |
+| You write a message | Up to two saved decisions or pitfalls about that job |
+| Before it edits a file | Lessons earlier sessions saved for that file, approaches that failed there, who else has changes in it that have not landed, whose unfinished work uses it, which files depend on it |
+| After the edit | Another session is changing a file this one uses, or has changed the same lines |
+| A command fails | The fix saved for this error. If there is none and another session has seen the error too: save it once you are past it. The fourth time in a row: try another way |
+| It undoes a failed attempt | Write the approach down, so that the next session does not try it again |
+| Somebody else lands | A function your unfinished work uses was removed, or takes other arguments now |
+| After its own landing | A check that was green before (GitHub Actions, your host's deploy) is red |
+| Before it deploys | Somebody is deploying the same thing, or this checkout lacks what the last deploy brought |
+| Before it asks you | The answer you gave another session to nearly the same question |
+| It says the tests pass | The last run was red, or code changed after it |
+| It waits for you | It is woken when a question or an answer comes in |
+
+Almost all of this is a note, and the agent decides. It is stopped in few places: at a function another session has locked, at a deploy that would collide with another one, once at a question you have already answered, and at a landing that is not safe. For all of them there is a way through that leaves a record.
+
+The rest is up to the agent. Trunkmates introduces itself to Claude Code in half a page that says in which situation which tool helps, so it looks for the right one without a word from you.
+
+## The parts
+
+**Shared memory.** Decisions, pitfalls and fixes, searched by meaning and by word. A record belongs to the files it is about; when those change, it is marked for review. The same text is not stored twice, and a newer record retires the one it replaces.
+
+**Contracts.** The shape of an API, a function or a table, agreed on before the code exists. A contract has an owner, versions and followers. Name its files, and it closes when they have all landed; a job that depends on it lands after it. `trunkmates publish-skeleton` puts only the types on the main branch, so that others can compile against them right away.
+
+**Map of the code.** Who imports whom, which file touches which table or endpoint. It is what makes "whose work uses this file" and "what does this change break" possible. It updates itself with each landing.
+
+**Landing.** Tests run on your own machine, in parallel; the push waits for its turn. A test that was red before your change does not stop you, one that you broke does, and an unstable test is run again before it counts (this needs a test report, which is set up by itself for Vitest). With Vitest, one setting makes only the tests run that a change can affect. After the push, the checks on GitHub are watched for you.
+
+**Nothing is lost.** At the end of each turn, code that is not on the remote yet is saved to your brain. The task keeps its goal, its last steps and the summary of the conversation. When a limit hits or a laptop closes, another session runs `resume_task` and goes on. Your main goal comes back after every compaction.
+
+**One computer, many sessions.** Test runs, type checks and builds of all sessions on a machine take turns, so that ten agents do not bring it to a halt.
+
+**Messages.** To one session or to whoever has the task. A message moves on with the task, counts as read only when it was really shown, and wakes a session that is idle.
+
+**Dashboard.** Every running session is an elephant on its way to the trunk. Below it are the landings, the shared memory, the tasks and contracts, a live map of who touches what, and what waits for your word. The Worker serves it at its own address; it asks for `DASHBOARD_TOKEN`.
+
+<img src="docs/images/dashboard.png" width="800" alt="The dashboard: six elephants walk along the trunk, each with the name of a session. The first one touches the last commit.">
+
+`trunkmates report` shows which of these notes were given in the last days and which tools were used, so you can see whether it earns its place.
+
+The [full guide](docs/guide.md) describes every feature, setting and switch.
 
 ## Install
 
@@ -85,11 +164,7 @@ trunkmates recover my-task       # open the backup of code that was never pushed
 trunkmates report                # which warnings were shown, which tools were used
 ```
 
-Agents reach the same things through 34 MCP tools, such as `memory_search`, `claim_symbols`, `ask_agent`, `save_handoff` and `resume_task`. The Worker also serves a dashboard at its own address: every running session is an elephant on its way to the trunk, and below it are the landings, the shared memory, the tasks, a live map of who touches what, and what waits for your word. It asks for `DASHBOARD_TOKEN`.
-
-<img src="docs/images/dashboard.png" width="800" alt="The dashboard: six elephants walk along the trunk, each with the name of a session. The first one touches the last commit.">
-
-The [full guide](docs/guide.tr.md) describes every feature, setting and switch. It is in Turkish for now.
+Agents reach the same things through 34 MCP tools, such as `memory_search`, `publish_contract`, `ask_agent`, `save_handoff` and `resume_task`.
 
 ## Before you start
 

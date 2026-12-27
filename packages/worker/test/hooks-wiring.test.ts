@@ -162,6 +162,8 @@ describe("#30/#22 pre-edit decisions", () => {
     expect(r.body.hookSpecificOutput?.permissionDecisionReason).toContain("override_claim");
     expect(r.body.hookSpecificOutput?.permissionDecisionReason).toContain("release_claims");
     expect(r.body.deny_message).toContain("sess-a");
+    // Our own label, not one an agent wrote: the report counts it.
+    expect(r.body.deny_message).toMatch(/^\[KİLİTLİ\] /);
   });
 
   it("NotebookEdit (notebook_path) is checked like an edit (#36)", async () => {

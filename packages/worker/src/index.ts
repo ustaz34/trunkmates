@@ -1,3 +1,4 @@
+import { withoutNotice } from "./brain/notices.js";
 import { readTestRecordInput } from "./brain/test-records.js";
 import { ScopePathSchema } from "./brain/path-scope.js";
 import {
@@ -419,7 +420,7 @@ async function answerRestApi(request: Request, env: Env, projectId: string, subP
           payload: z.record(z.string(), z.unknown()).optional()
         })
         .parse(await readJson(request));
-      return jsonResponse(await stub.postEvent({ projectId, ...body }));
+      return jsonResponse(await stub.postEvent({ projectId, ...body, payload: withoutNotice(body.payload) }));
     }
 
     if (request.method === "GET" && subPath === "memory/search") {
@@ -516,16 +517,17 @@ async function answerRestApi(request: Request, env: Env, projectId: string, subP
       const body = z
         .object({
           contract_id: z.string().min(1),
-          owner_task_id: z.string().min(1),
-          spec_json: z.string().min(1),
+          owner_task_id: z.string().min(1).optional(),
+          spec_json: z.string().min(1).optional(),
           status: ContractStatusSchema.optional(),
+          files: z.array(z.string().min(1).max(300)).max(100).optional(),
           session_id: z.string().optional(),
           expected_version: z.number().int().nonnegative().optional(),
           takeover_reason: z.string().max(2000).optional()
         })
         .parse(await readJson(request));
-      const published = await stub.publishContract({ projectId, ...body });
-      return jsonResponse(published, published.ok ? 200 : 409);
+      const published = await stub.publishContract({ projectId, ...body, files: body.files && (await Promise.all(body.files.map(place))) });
+      return jsonResponse(published, published.ok ? 200 : published.code === "incomplete" ? 400 : 409);
     }
 
     if (request.method === "POST" && subPath === "contracts/subscribe") {
@@ -939,6 +941,7 @@ async function answerRestApi(request: Request, env: Env, projectId: string, subP
           origin_main_sha: z.string().min(1).optional(),
           changed_files: z.array(z.string()),
           imports: z.array(z.string().max(1000)).max(5000).nullable().optional(),
+          skeleton: z.boolean().optional(),
           override_reason: z.string().optional(),
           attempt_id: z.string().min(1).max(64).optional()
         })

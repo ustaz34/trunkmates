@@ -256,8 +256,8 @@ describe("#34 wait_for_wake marks agent-written alert text", () => {
     const r = await call(projectId, "wait_for_wake", { session_id: "sess-w", task_id: "task-w", timeout_sec: 1 });
     const body = JSON.parse(r.text);
     expect(body.woke).toBe(true);
-    expect(body.trust).toBeDefined();
-    expect(body.notice).toBeDefined();
+    expect(body.alerts.trust).toBeDefined();
+    expect(body.alerts.notice).toBeDefined();
     expect(r.text).not.toContain("[Trunkmates SİSTEM]");
     expect(r.text).toContain("(Trunkmates SİSTEM]");
   });

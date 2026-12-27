@@ -1,3 +1,5 @@
+import { withoutNotice } from "../brain/notices.js";
+import { serverInstructions } from "./instructions.js";
 import { ERROR_ID } from "../brain/errors.js";
 import { ScopePathSchema } from "../brain/path-scope.js";
 import {
@@ -167,8 +169,8 @@ async function jsonContentWithAlerts(
 ) {
   // Alerts are consumed (marked seen) per caller session only (#2). A task id in the arguments says
   // what the call is about, not who is calling: it must not take that task's messages.
-  const alerts = sessionId ? await stub.consumeBrainAlerts({ projectId, session_id: sessionId }) : null;
-  const markedAlerts = alerts
+  const { advice, ...alerts } = (sessionId ? await stub.consumeBrainAlerts({ projectId, session_id: sessionId }) : null) ?? {};
+  const markedAlerts = Object.keys(alerts).length > 0
     ? {
         trust: AGENT_CONTENT_TRUST,
         notice: agentContentNotice(),
@@ -176,11 +178,12 @@ async function jsonContentWithAlerts(
         ...(sanitizeDeep(alerts, ALERT_FIELD_MAX_BYTES) as Record<string, unknown>)
       }
     : null;
+  const beside = markedAlerts && { ...(advice ? { _brain_advice: advice } : {}), _brain_alerts: markedAlerts };
   const finalPayload =
-    markedAlerts && typeof payload === "object" && payload !== null && !Array.isArray(payload)
-      ? { ...(payload as Record<string, unknown>), _brain_alerts: markedAlerts }
-      : markedAlerts
-        ? { result: payload, _brain_alerts: markedAlerts }
+    beside && typeof payload === "object" && payload !== null && !Array.isArray(payload)
+      ? { ...(payload as Record<string, unknown>), ...beside }
+      : beside
+        ? { result: payload, ...beside }
         : payload;
   return {
     content: [
@@ -201,10 +204,7 @@ export function buildProjectMcpServer(
   onTool: { registered?: (name: string) => void; called?: (name: string) => void } = {}
 ): McpServer {
   const place = pathPlacer(stub, projectId);
-  const server = new McpServer({
-    name: `agent-brain-${projectId}`,
-    version: PROTOCOL_VERSION
-  });
+  const server = new McpServer({ name: `agent-brain-${projectId}`, version: PROTOCOL_VERSION }, { instructions: serverInstructions() });
   const register = server.registerTool.bind(server) as (name: string, config: unknown, run: (...args: unknown[]) => unknown) => unknown;
   server.registerTool = ((name: string, config: unknown, run: (...args: unknown[]) => unknown) => {
     onTool.registered?.(name);
@@ -336,7 +336,7 @@ export function buildProjectMcpServer(
         event_type: args.event_type,
         target_scope: args.target_scope,
         summary: args.summary,
-        payload: args.payload
+        payload: withoutNotice(args.payload)
       });
       const note = await stub.scopeNote({ projectId, target_scope: args.target_scope });
       return respond({ ...event, ...(note ? { note } : {}) }, sid);
@@ -567,6 +567,10 @@ export function buildProjectMcpServer(
         base_sha: z.string().min(1),
         origin_main_sha: z.string().min(1).optional(),
         changed_files: z.array(z.string()),
+        skeleton: z.boolean().optional().describe(say(
+          "true: yalnız bir sözleşmenin tipleri iniyor; ne sözleşme ne görev bitmiş sayılır.",
+          "true: only the types of a contract land; neither the contract nor the task counts as finished."
+        )),
         override_reason: z.string().optional(),
         session_id: z.string().optional(),
         task_id: z.string().optional()
@@ -583,6 +587,7 @@ export function buildProjectMcpServer(
         base_sha: args.base_sha,
         origin_main_sha: args.origin_main_sha,
         changed_files: args.changed_files,
+        skeleton: args.skeleton,
         override_reason: args.override_reason
       });
       return respond(res, sid);
@@ -627,14 +632,27 @@ export function buildProjectMcpServer(
     {
       description:
         say(
-          "Sözleşme öncelikli paralel geliştirme için sözleşmeyi v1 olarak yayınlar (varsa sürümü artırır ve abone olan tüm görevlere yüksek öncelikli CONTRACT_UPDATED olayı yazar).",
-          "Publishes a contract as v1 for contract-first parallel work (if it exists, raises the version and writes a high-priority CONTRACT_UPDATED event to every subscribed task)."
+          "Başka oturumların dayanacağı bir şeyin (fonksiyon, uç nokta, tablo, dosya biçimi) nasıl görüneceğini kod yazılmadan önce duyurur; böylece iki yan aynı anda yazılabilir. İlk yayında çalışan oturumların hepsi, sonraki sürümlerde aboneler kendiliğinden haber alır. İşi ana dala inince contract_id ve status: \"landed\" yeter; bekleyen görevler o anda açılır.",
+          "Announces what something other sessions will build on (a function, an endpoint, a table, a file format) is going to look like, before the code is written, so both sides can be written at once. The first version reaches every session at work, later ones the subscribers, by themselves. Once its work is on the main branch, contract_id and status: \"landed\" are enough; tasks that wait for it are free to land at that moment."
         ),
       inputSchema: z.object({
         contract_id: z.string().min(1),
-        owner_task_id: z.string().min(1),
-        spec_json: z.string().min(1),
-        status: ContractStatusSchema.optional(),
+        owner_task_id: z.string().min(1).optional().describe(say(
+          "Sözleşmenin sahibi olan görev; verilmezse bu oturumun görevi, kendi yazdığın sözleşmede şimdiki sahibi.",
+          "The task that owns the contract; without it, the task of this session, or for a contract you wrote the one that owns it now."
+        )),
+        spec_json: z.string().min(1).optional().describe(say(
+          "Adlar, parametreler, dönen değerler, hata durumları. Yeni sözleşmede zorunlu; verilmezse eskisi kalır.",
+          "Names, parameters, return values, error cases. Required for a new contract; without it the old text stays."
+        )),
+        status: ContractStatusSchema.optional().describe(say(
+          "proposed: konuşuluyor (varsayılan) · locked: karar verildi, buna göre yazın · landed: işi ana dalda.",
+          "proposed: open for discussion (default) · locked: decided, write against it · landed: its work is on the main branch."
+        )),
+        files: z.array(z.string().max(300)).max(100).optional().describe(say(
+          "İşin yazılacağı dosyalar. Verilirse hepsi inince sözleşme kendiliğinden landed olur; klasör yazarsan sayılamaz, sana sorulur.",
+          "The files the work will be in. With them the contract becomes landed by itself once they all have landed; what a folder still needs cannot be counted, so for one you are asked."
+        )),
         expected_version: z
           .number()
           .int()
@@ -662,6 +680,7 @@ export function buildProjectMcpServer(
         contract_id: args.contract_id,
         owner_task_id: args.owner_task_id,
         spec_json: args.spec_json,
+        files: args.files && (await Promise.all(args.files.map(place))),
         status: args.status,
         session_id: sid,
         expected_version: args.expected_version,
@@ -680,12 +699,12 @@ export function buildProjectMcpServer(
     {
       description:
         say(
-          "Görevi bir sözleşmeye abone eder, güncel spec_json içeriğini döner ve opsiyonel olarak görevin depends_on_json bağımlılık listesine ekler.",
-          "Subscribes the task to a contract, returns its current spec_json and optionally adds it to the task's dependency list (depends_on_json)."
+          "İşin başka bir oturumun yazdığı bir şeye dayanıyorsa onun sözleşmesini izler: güncel metnini döner, sonraki her değişiklik kendiliğinden gelir. add_dependency: true verirsen görevin, sözleşmenin işi inmeden ana dala inemez.",
+          "Follows a contract when your work rests on something another session is writing: returns its current text, and every later change comes to you by itself. With add_dependency: true your task cannot land before the work of the contract has."
         ),
       inputSchema: z.object({
         contract_id: z.string().min(1),
-        task_id: z.string().min(1),
+        task_id: z.string().min(1).optional().describe(say("Verilmezse bu oturumun görevi.", "Without it, the task of this session.")),
         add_dependency: z.boolean().optional(),
         session_id: z.string().optional()
       })
@@ -1132,7 +1151,8 @@ export function buildProjectMcpServer(
           task_id: args.task_id
         });
         if (alerts) {
-          // #34: alert text is written by other agents: sanitized and marked as untrusted data.
+          const { advice, ...written } = alerts;
+          // #34: alert text is written by other agents: sanitized and marked as untrusted data. What we say about it is not.
           return {
             content: [
               {
@@ -1141,9 +1161,8 @@ export function buildProjectMcpServer(
                   {
                     woke: true,
                     waited_ms: Date.now() - startedAt,
-                    trust: AGENT_CONTENT_TRUST,
-                    notice: agentContentNotice(),
-                    alerts: sanitizeDeep(alerts)
+                    ...(advice ? { _brain_advice: advice } : {}),
+                    alerts: { trust: AGENT_CONTENT_TRUST, notice: agentContentNotice(), ...(sanitizeDeep(written) as object) }
                   },
                   null,
                   2

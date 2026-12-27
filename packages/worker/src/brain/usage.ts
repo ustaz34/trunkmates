@@ -26,6 +26,11 @@ const LABELS: ReadonlyArray<readonly [tr: string, en: string, name: string]> = [
   ["SORU YANITI", "ANSWER TO YOUR QUESTION", "answer"],
   ["BAĞIŞIKLIK UYARISI", "KNOWN DEAD END", "dead_end"],
   ["SÖZLEŞME GÜNCELLENDİ", "CONTRACT UPDATED", "contract"],
+  ["SÖZLEŞME YAYINLANDI", "CONTRACT PUBLISHED", "contract_news"],
+  ["SENİ BEKLİYORLAR", "WORK WAITS FOR YOURS", "awaited"],
+  ["KULLANILAN DOSYA", "FILE IN USE", "file_in_use"],
+  ["DEĞİŞMEKTE OLAN DOSYA", "FILE BEING CHANGED", "file_in_change"],
+  ["GERİ ALINAN DENEME", "ATTEMPT UNDONE", "undone"],
   ["ANA GÖREV", "MAIN GOAL", "goal"]
 ];
 

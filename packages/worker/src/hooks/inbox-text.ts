@@ -1,5 +1,6 @@
 import { isSessionAddressLabel, sanitizeAgentText, utf8ByteLength, say } from "@agent-brain/shared";
 import { type Inbox, type InboxAck, deadEndFiles, deadEndSeenId } from "../brain/inbox.js";
+import { adviceFor } from "../brain/notices.js";
 
 /** Per-item caps (UTF-8). A cut question or answer names the tool that returns the full text. */
 const MESSAGE_BYTES = 2000;
@@ -20,10 +21,12 @@ const messageText = (s: string | null, id: string) =>
 
 /**
  * Turns an inbox into the text a hook shows, and the acknowledgement for exactly what made it into
- * the text. Whatever does not fit stays unacknowledged and comes with the next step.
+ * the text. Whatever does not fit stays unacknowledged and comes with the next step. `advice` is ours,
+ * not agents' data, and counts towards `maxBytes`.
  */
-export function renderInbox(inbox: Inbox, maxBytes: number): { text: string; ack: InboxAck | null } {
+export function renderInbox(inbox: Inbox, maxBytes: number): { text: string; ack: InboxAck | null; advice: string[] } {
   const lines: string[] = [];
+  const advice = new Set<string>();
   const ack: InboxAck = {};
   let used = 0;
   let left = 0;
@@ -72,9 +75,14 @@ export function renderInbox(inbox: Inbox, maxBytes: number): { text: string; ack
   }
   for (const e of inbox.events) {
     // The cursor moves over events in order: stop at the first that does not fit.
-    const ok = put(`[${say("OLAY", "EVENT")} ${e.event_type} — ${label(e.from_session)}] ${cut(e.summary, EVENT_BYTES)}`, () => {
+    const ours = adviceFor(e);
+    const extra = ours && !advice.has(ours) ? utf8ByteLength(ours) + 2 : 0;
+    used += extra;
+    const ok = put(ours ? `${label(e.from_session)}: ${cut(e.summary, EVENT_BYTES)}` : `[${say("OLAY", "EVENT")} ${e.event_type} — ${label(e.from_session)}] ${cut(e.summary, EVENT_BYTES)}`, () => {
       ack.events_until = e.created_at;
+      if (ours) advice.add(ours);
     });
+    if (!ok) used -= extra;
     if (!ok) {
       // The cursor is a time: do not step over an unshown event of the same millisecond.
       if (ack.events_until === e.created_at) ack.events_until = e.created_at - 1;
@@ -100,7 +108,7 @@ export function renderInbox(inbox: Inbox, maxBytes: number): { text: string; ack
       () => (ack.contracts ??= []).push([c.contract_id, c.task_id, c.current_version])
     );
   }
-  if (lines.length === 0) return { text: "", ack: null };
+  if (lines.length === 0) return { text: "", ack: null, advice: [] };
   if (left > 0) lines.push(say(`(${left} kayıt daha bekliyor; sonraki adımda gösterilecek)`, `(${left} more waiting; they come with the next step)`));
-  return { text: lines.join("\n"), ack };
+  return { text: lines.join("\n"), ack, advice: [...advice] };
 }
