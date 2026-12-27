@@ -9,6 +9,7 @@ import readline from "node:readline/promises";
 import {
   type AgentBrainConfig,
   AGENT_BRAIN_RULES_BODY_EN,
+  AGENT_BRAIN_RULE_END,
   AGENT_BRAIN_RULE_START,
   AgentBrainConfigSchema,
   DEFAULT_AGENT_BRAIN_RULES_BODY,
@@ -72,6 +73,7 @@ import {
 import { packRecords } from "./affected.js";
 import { formatUsage } from "./usage-report.js";
 import { blockFiles, checkRules, hasNoRules, isUntouchedStarter, rulesReport, rulesSummary, starterRules } from "./rules.js";
+import { compareReport, compareRules, saveRules } from "./rules-copy.js";
 import { recoverWork, runWorkBackup } from "./work-backup.js";
 import { startCheckWatch } from "./release-checks.js";
 import { laneRun, worktreeSteps } from "./project-guards.js";
@@ -781,6 +783,33 @@ async function cmdInit(flags: Record<string, string | boolean>): Promise<void> {
   }
 }
 
+/** Looks at the rules of the agents here; --save and --compare stand around the moment somebody tidies them up. */
+function cmdRules(flags: Record<string, string | boolean>): void {
+  const cwd = process.cwd();
+  const rules = checkRules(cwd);
+  if (flags.save) {
+    const { at, files } = saveRules(cwd, rules);
+    console.log(say(
+      `[trunkmates] ${files} dosyanın kopyası alındı: ${at} (git'e girmez). Değişiklikten sonra: trunkmates rules --compare`,
+      `[trunkmates] A copy of ${plural(files, "file")} is in ${at} (git does not see it). After the change: trunkmates rules --compare`
+    ));
+  } else if (flags.compare) {
+    const diff = compareRules(cwd, rules);
+    if (diff) {
+      const rest = `${diff.folder}/compare.txt`;
+      const whole = compareReport(diff);
+      const short = compareReport(diff, rest);
+      if (short !== whole) fs.writeFileSync(path.join(cwd, rest), `${whole}\n`);
+      console.log(short);
+    } else throw new Error(say(
+      "Karşılaştırılacak bir kopya yok. Değiştirmeden önce alınır: trunkmates rules --save",
+      "There is no copy to compare with. It is made before the change: trunkmates rules --save"
+    ));
+  } else console.log(rulesReport(rules));
+}
+
+const ourBlock = (text: string) => new RegExp(`${AGENT_BRAIN_RULE_START}[^]*?${AGENT_BRAIN_RULE_END}`).exec(text.replace(/\r\n/g, "\n"))?.[0] ?? null;
+
 /**
  * Setup files a fresh clone or worktree of this repository would not have. Of a rule file only our block
  * counts: what the user has not committed of their own text, or keeps out of git, is their business.
@@ -803,8 +832,8 @@ function unsharedSetup(cwd: string, defaultBranch: string, ruleFiles: string[] =
   )] : open.has(f) ? [notCommitted(f)] : [])));
   for (const f of ruleFiles) {
     const file = insideRepo(cwd, f);
-    if (!file || !fs.existsSync(file) || !fs.readFileSync(file, "utf8").includes(AGENT_BRAIN_RULE_START)) continue;
-    if (tryRunGit(["show", `HEAD:./${f}`], cwd)?.includes(AGENT_BRAIN_RULE_START)) continue;
+    const block = file && fs.existsSync(file) ? ourBlock(fs.readFileSync(file, "utf8")) : null;
+    if (!block || block === ourBlock(tryRunGit(["show", `HEAD:./${f}`], cwd) ?? "")) continue;
     if (tryRunGit(["check-ignore", "-q", f], cwd) === null) here.push(notCommitted(f));
   }
   if (here.length > 0) return here;
@@ -3062,7 +3091,8 @@ Kullanım:
   trunkmates init [--project <id>] [--url <worker-url>] [--routine-url <url>] [--skip-migrate] [--redetect-lanes] [--redetect-flows] [--open-http-hooks] [--branch <dal>] [--lang tr|en] [--no-starter] [--yes]
   trunkmates init --remove               (kurulumu bu depodan çıkar; senin ayarlarına dokunmaz)
   trunkmates doctor [--url <worker-url>]
-  trunkmates rules                       (ajanların her oturumda okuduğu kurallar: kaç satır, neyi artık yok, ne iki kez yazılmış)
+  trunkmates rules                       (ajanların önüne her oturumda kendiliğinden gelenler: kurallar, skill tanıtımları, kancalar; ne eskimiş, ne iki kez yazılmış, nasıl toparlanır)
+  trunkmates rules --save | --compare    (toparlamadan önce kopya al; sonra neyin nereye taşındığını ve neyin hiçbir yerde kalmadığını gör)
   trunkmates trust <worker-url>          (ikinci bir beynin adresine anahtar gönderilmesine izin ver)
   trunkmates worktree <task-id> [--base <branch>]
   trunkmates status [--scope <path>]
@@ -3103,7 +3133,8 @@ Usage:
                                           connect this repository
   trunkmates init --remove               take the setup out of this repository; your own settings stay
   trunkmates doctor [--url <worker-url>] check the setup
-  trunkmates rules                       what agents read at every start: how long, what is gone, what stands there twice
+  trunkmates rules                       what comes to agents by itself in every session: rules, descriptions of skills, hooks; what is out of date or stands there twice, and how to tidy up
+  trunkmates rules --save | --compare    keep a copy before tidying up; afterwards see what moved where and what stands nowhere any more
   trunkmates trust <worker-url>          allow the key to be sent to a second brain of yours
   trunkmates worktree <task-id> [--base <branch>]
   trunkmates status [--scope <path>]
@@ -3192,7 +3223,7 @@ async function main(): Promise<void> {
       await cmdDoctor(flags);
       break;
     case "rules":
-      console.log(rulesReport(checkRules(process.cwd())));
+      cmdRules(flags);
       break;
     case "worktree":
       await cmdWorktree(positionals, flags);

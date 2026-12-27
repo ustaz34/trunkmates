@@ -822,8 +822,8 @@ async function dispatchHook(
     if (nudgeOnLocalMemory && rawPath && isLocalMemoryOrRuleFile(filePath)) {
       const nudge = /(^|\/)(claude|agents)\.md$/i.test(filePath)
         ? say(
-          "Bu dosyayı her oturum baştan okur: burada yalnız her oturuma gereken kural dursun, tek bir işten öğrenileni `memory_save` ile kaydet. Uzadıysa ya da eskidiyse `trunkmates rules` neresinin olduğunu söyler.",
-          "Every session reads this file at its start: keep only what each of them needs here, and save what one job taught you with `memory_save`. When it has grown long or old, `trunkmates rules` says where."
+          "Bu dosyayı her oturum baştan okur: burada yalnız her oturuma gereken kural dursun, tek bir işten öğrenileni `memory_save` ile kaydet. Bir kez söylenen düzeltme kural değildir; yazdığın kuralın yanına hangi durumda gerektiğini yaz. Uzadıysa ya da eskidiyse `trunkmates rules` neresinin olduğunu söyler.",
+          "Every session reads this file at its start: keep only what each of them needs here, and save what one job taught you with `memory_save`. A correction made once is no rule; next to a rule you do write, say when it applies. When it has grown long or old, `trunkmates rules` says where."
         )
         : say(
           "Proje genelini ilgilendiren öğrenimleri yerel dosya yerine `memory_save` MCP aracına kaydet.",

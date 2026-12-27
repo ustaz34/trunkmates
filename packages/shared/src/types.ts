@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const PROTOCOL_VERSION = "0.6.0" as const;
+export const PROTOCOL_VERSION = "0.7.0" as const;
 export const DEFAULT_LEASE_TTL_SECONDS = 900;
 export const DEFAULT_LANDING_TOKEN_TTL_SECONDS = 60;
 export const DEFAULT_ALARM_INTERVAL_MS = 60_000;

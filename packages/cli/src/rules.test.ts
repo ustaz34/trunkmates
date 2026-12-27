@@ -65,6 +65,7 @@ describe("a project that has no rules for agents yet", { concurrency: 6 }, () =>
     assert.match(text, /`pnpm run test`[^]*`pnpm run typecheck`/);
     assert.match(text, /wait for my yes[^]*deploying[^]*deleting[^]*money/);
     assert.match(text, /what you did not check/);
+    assert.match(text, /correct you[^]*that job only[^]*second time/);
     // Agents of one project write to each other, and a refactoring deletes files: neither needs a yes.
     assert.match(text, /outside this project/);
     assert.match(text, /files git does not keep/);
@@ -98,6 +99,11 @@ describe("a project that has no rules for agents yet", { concurrency: 6 }, () =>
     fs.writeFileSync(path.join(dir, "CLAUDE.md"), "Mine.\n");
     git("commit", "-qam", "3");
     assert.match(await init(dir), note);
+    git("commit", "-qam", "4");
+    // An update writes a newer block: the others have the old one until this is committed, too.
+    fs.writeFileSync(path.join(dir, "CLAUDE.md"), read(dir).replace(/(agent-brain:start -->\n)[^]*?(\n<!-- agent-brain:end)/, "$1An older block.$2"));
+    git("commit", "-qam", "5");
+    assert.match(await init(dir), note);
     git("rm", "-q", "--cached", "CLAUDE.md");
     fs.writeFileSync(path.join(dir, ".gitignore"), "CLAUDE.md\n.agent-brain-local/\n");
     assert.doesNotMatch(await init(dir), /CLAUDE\.md: /);
@@ -113,6 +119,12 @@ describe("a project that has no rules for agents yet", { concurrency: 6 }, () =>
     assert.equal(fs.existsSync(path.join(dir, "CLAUDE.md")), false);
     await init(dir, "--no-starter");
     assert.match(read(dir), /^<!-- agent-brain:start -->/);
+    // The start that 0.6.0 wrote had one sentence less: it is as untouched as today's.
+    fs.rmSync(path.join(dir, "CLAUDE.md"));
+    await init(dir);
+    fs.writeFileSync(path.join(dir, "CLAUDE.md"), read(dir).replace(/When I correct you[^\n]*\n\n/, ""));
+    await run(dir, "init", "--remove");
+    assert.equal(fs.existsSync(path.join(dir, "CLAUDE.md")), false);
   }));
 
   it("names a type check that really checks: Vite's tsconfig.json only points to others", withRepo({
@@ -358,7 +370,7 @@ describe("what every session reads at its start", { concurrency: 6 }, () => {
     assert.match(await run(dir, "doctor"), /\[WARN\][^\n]*(201|21\d) lines/);
     fs.writeFileSync(path.join(dir, "CLAUDE.md"), "Two spaces.\n");
     assert.equal(rulesSummary(checkRules(dir)), null);
-    assert.match(rulesReport(checkRules(dir)), /nothing to tidy up/i);
+    assert.match(rulesReport(checkRules(dir)), /nothing else stands out/i);
   }));
 
   it("five short files are not one long one", withRepo(Object.fromEntries([1, 2, 3, 4, 5].map((n) => [`.claude/rules/r${n}.md`, Array.from({ length: 50 }, (_, i) => `Rule ${n}.${i}.`).join("\n")])), async (dir) => {

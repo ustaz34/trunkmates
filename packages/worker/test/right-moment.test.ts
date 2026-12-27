@@ -141,6 +141,8 @@ describe("the tools introduce themselves", () => {
     for (const text of [tr, en]) {
       expect(text.length).toBeLessThan(4096);
       for (const first of ["memory_search", "publish_contract", "ask_agent"]) expect(text.slice(0, 2048)).toContain(first);
+      // "Tidy up my rules" is enough: nobody has to know the command.
+      expect(text).toContain("`trunkmates rules`");
       // Every tool, parameter and value it names exists.
       for (const named of text.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? []) expect(offered).toContain(`"${named}"`);
     }

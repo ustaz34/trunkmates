@@ -14,7 +14,7 @@ export const KOMUT_BAYRAKLARI: Readonly<Record<string, readonly string[]>> = {
   init: ["yes", "y", "skip-migrate", "project", "branch", "url", "redetect-lanes", "redetect-flows", "open-http-hooks", "api-key", "routine-url", "remove", "lang", "no-starter"],
   trust: [],
   doctor: ["api-key", "url"],
-  rules: [],
+  rules: ["save", "compare"],
   worktree: ["base"],
   status: ["scope"],
   report: ["days", "json"],
@@ -39,7 +39,7 @@ export const KOMUT_BAYRAKLARI: Readonly<Record<string, readonly string[]>> = {
 
 /** Flags without a value: the word after one is an argument of its own (`publish-skeleton --skip-typecheck id a.ts`). */
 const NO_VALUE = new Set([
-  "yes", "y", "help", "json", "version", "deploy", "no-persist-key", "skip-migrate", "redetect-lanes", "redetect-flows", "open-http-hooks", "remove", "no-starter",
+  "yes", "y", "help", "json", "version", "deploy", "no-persist-key", "skip-migrate", "redetect-lanes", "redetect-flows", "open-http-hooks", "remove", "no-starter", "save", "compare",
   "no-commit", "no-push", "clear-patch", "takeover", "allow-secrets", "apply-patch", "dry-run", "fresh-baseline", "all-tests", "accept-test-change", "full", "since-brain", "skip-typecheck"
 ]);
 /** `--from-beyin` alone means the default folder. */

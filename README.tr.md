@@ -102,7 +102,9 @@ Gerisi ajana kalır. Trunkmates kendini Claude Code'a yarım sayfayla tanıtır:
 
 **Bir bilgisayar, çok oturum.** Aynı makinedeki bütün oturumların testleri, tip denetimleri ve derlemeleri sıraya girer; on ajan bilgisayarı kilitlemez.
 
-**Ajan kuralları.** `CLAUDE.md`'de yazanı her oturum açılırken okur; bu yüzden kısa ve doğru olmalıdır. Hiç kuralı olmayan proje, `init`'in yazdığı birkaç satırla başlar: kendi komutları, neyin önce size sorulacağı, işin sonunda ne söyleneceği. Sizindir, istediğiniz gibi değiştirin. Kuralı olan proje kurallarını korur. Kurallar `AGENTS.md`'deyse `init` bloğunu oraya ekler ve `CLAUDE.md` oluşturmaz; çünkü bir `CLAUDE.md` varken Claude Code hiçbir `AGENTS.md`'yi okumaz. Bir dosya 200 satırı aşınca, artık olmayan dosyaları anınca ya da aynı şeyi iki kez söyleyince `init` ve `doctor` bunu söyler, `trunkmates rules` yerini gösterir. Onları kendiliğinden hiç değiştirmez: neyi tutup neyi atacağını ajan size gösterir ve evet demenizi bekler.
+**Ajan kuralları.** `CLAUDE.md`'de yazanı her oturum açılırken okur; bu yüzden kısa ve doğru olmalıdır. Hiç kuralı olmayan proje, `init`'in yazdığı birkaç satırla başlar: kendi komutları, neyin önce size sorulacağı, bir düzeltmenin ne zaman kural olacağı, işin sonunda ne söyleneceği. Sizindir, istediğiniz gibi değiştirin. Kuralı olan proje kurallarını korur. Kurallar `AGENTS.md`'deyse `init` bloğunu oraya ekler ve `CLAUDE.md` oluşturmaz; çünkü bir `CLAUDE.md` varken Claude Code hiçbir `AGENTS.md`'yi okumaz. Bir dosya 200 satırı aşınca, artık olmayan dosyaları anınca ya da aynı şeyi iki kez söyleyince `init` ve `doctor` bunu söyler.
+
+**Hiçbir şey kaybetmeden toparlama.** Kurallar birikir, skill'ler de. Ajanınıza "kurallarımı toparla" deyin: `trunkmates rules` ona her oturumda ajanın önüne kendiliğinden gelenleri (kural dosyaları, skill'lerin kendini tanıttığı metin, yazı basan kancalar, kendi kurallarınız ve notlarınız) ve neyin eskidiğini, neyin iki kez yazıldığını gösterir. Ajan neyin kalacağını, kısalacağını, taşınacağını ya da gideceğini tabloya döker, çelişen kuralları yan yana koyar ve evet demenizi bekler. Değiştirmeden önce kopya alır; sonra `trunkmates rules --compare`, eski metindeki komut, yol, bağlantı, tarih ve sayılardan artık hiçbir ajanın bulamayacağı olanı tek tek söyler. Kendiliğinden hiçbir şey yeniden yazılmaz, hiçbir skill ya da not silinmez.
 
 **Mesajlar.** Tek bir oturuma ya da görev kimdeyse ona yazılır. Mesaj görevle birlikte el değiştirir, ancak gerçekten gösterilince okundu sayılır ve boştaki oturumu uyandırır.
 
@@ -169,7 +171,8 @@ trunkmates handoff isim          # işi başka bir oturuma bırak
 trunkmates resume isim           # iş ne, sıradaki adım ne, kodu nasıl alınır
 trunkmates recover isim          # hiç itilmemiş kodun yedeğini aç
 trunkmates report                # hangi uyarı gösterildi, hangi araç kullanıldı
-trunkmates rules                 # ajanların her açılışta okuduğu: kaç satır, ne artık yok, ne iki kez yazılmış
+trunkmates rules                 # her oturumda ajanın önüne gelenler, neyin eskidiği, nasıl toparlanacağı
+trunkmates rules --compare       # toparladıktan sonra: ne nereye taşındı, ne hiçbir yerde kalmadı
 ```
 
 Ajanlar aynı şeylere 34 MCP aracıyla ulaşır: `memory_search`, `publish_contract`, `ask_agent`, `save_handoff`, `resume_task` ve ötekiler.

@@ -102,7 +102,9 @@ The rest is up to the agent. Trunkmates introduces itself to Claude Code in half
 
 **One computer, many sessions.** Test runs, type checks and builds of all sessions on a machine take turns, so that ten agents do not bring it to a halt.
 
-**Rules for agents.** What `CLAUDE.md` says is read by every session at its start, so it has to be short and true. A project that has none starts with a few lines that `init` writes: its own commands, what to ask you first, how to report back. They are yours to change. A project that has rules keeps them. If they are in `AGENTS.md`, `init` adds its block there and creates no `CLAUDE.md`, because Claude Code reads no `AGENTS.md` at all once there is one. When a file grows past 200 lines, names files that are gone or says the same thing twice, `init` and `doctor` say so, and `trunkmates rules` shows where. It never rewrites them: an agent shows you what it would keep and drop, and waits for your yes.
+**Rules for agents.** What `CLAUDE.md` says is read by every session at its start, so it has to be short and true. A project that has none starts with a few lines that `init` writes: its own commands, what to ask you first, when a correction becomes a rule, how to report back. They are yours to change. A project that has rules keeps them. If they are in `AGENTS.md`, `init` adds its block there and creates no `CLAUDE.md`, because Claude Code reads no `AGENTS.md` at all once there is one. When a file grows past 200 lines, names files that are gone or says the same thing twice, `init` and `doctor` say so.
+
+**Tidying up without losing anything.** Rules pile up, and so do skills. Tell your agent "tidy up my rules": `trunkmates rules` shows it what comes to an agent by itself in every session (rule files, what the skills say about themselves, hooks that print text, your own rules and notes), and what is out of date or stands there twice. The agent then makes a table of what to keep, shorten, move or drop, puts rules that contradict each other side by side, and waits for your yes. Before the change it keeps a copy; afterwards `trunkmates rules --compare` names each command, path, link, date and number of the old text that no agent would find any more. Nothing is rewritten by itself, and no skill or note is deleted.
 
 **Messages.** To one session or to whoever has the task. A message moves on with the task, counts as read only when it was really shown, and wakes a session that is idle.
 
@@ -169,7 +171,8 @@ trunkmates handoff my-task       # leave the task for another session
 trunkmates resume my-task        # what it is, what comes next, how to get its code
 trunkmates recover my-task       # open the backup of code that was never pushed
 trunkmates report                # which warnings were shown, which tools were used
-trunkmates rules                 # what agents read at every start: how long, what is gone, what is there twice
+trunkmates rules                 # what comes to agents in every session, what is out of date, how to tidy up
+trunkmates rules --compare       # after tidying up: what moved where, what stands nowhere any more
 ```
 
 Agents reach the same things through 34 MCP tools, such as `memory_search`, `publish_contract`, `ask_agent`, `save_handoff` and `resume_task`.

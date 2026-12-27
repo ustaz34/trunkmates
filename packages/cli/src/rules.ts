@@ -1,6 +1,8 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { AGENT_BRAIN_RULE_END, AGENT_BRAIN_RULE_START, type Lang, plural, removeManagedRuleBlock, say } from "@agent-brain/shared";
+import { claudeConfigRoots, claudeProjectMemoryDirs } from "./claude-config.js";
 import { NOT_PARTS, detectPackageManager, detectTypecheckCommand, hasRealTestScript, pickScript, readScripts, scriptCommand } from "./detect.js";
 import { splitNul, tryRunGit } from "./git.js";
 import { detectOtherTests } from "./test-commands.js";
@@ -13,13 +15,24 @@ import { detectOtherTests } from "./test-commands.js";
 
 /** Anthropic's own advice for one CLAUDE.md: https://code.claude.com/docs/en/memory */
 const LONG = 200;
+/** What Claude Code shows of one skill, and 1% of the largest context window, its room for all of them: https://code.claude.com/docs/en/skills */
+const SHOWN = 1536;
+const ROOM = 40_000;
+/** What it reads of MEMORY.md: https://code.claude.com/docs/en/memory */
+const NOTES = { lines: 200, bytes: 25 * 1024 };
 
-const inside = (cwd: string, file: string) => path.relative(cwd, file).replaceAll("\\", "/");
+export const inside = (cwd: string, file: string) => path.relative(cwd, file).replaceAll("\\", "/");
+/** Not on another drive or another computer either: on Windows `//host/x` is one, and asking for it goes out to the network. */
+export function isWithin(cwd: string, file: string): boolean {
+  const rel = inside(cwd, file);
+  return rel !== "" && rel !== ".." && !rel.startsWith("../") && !path.isAbsolute(rel);
+}
+export const shortPath = (file: string) => (file.startsWith(os.homedir() + path.sep) ? `~${file.slice(os.homedir().length)}` : file).replaceAll("\\", "/");
 /** The two halves of a sentence in one given language, whatever this command speaks. */
 const speak = (lang: Lang): typeof say => (tr, en) => (lang === "tr" ? tr : en);
 
 /** False as well for a name no file can have: it may come from a sentence. */
-function isFile(file: string): boolean {
+export function isFile(file: string): boolean {
   try {
     return fs.statSync(file).isFile();
   } catch {
@@ -27,21 +40,24 @@ function isFile(file: string): boolean {
   }
 }
 const real = (file: string) => fs.realpathSync.native(file);
-const readText = (file: string) => fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+export const readText = (file: string) => fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
 
 const CLAUDE_FILES = ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"];
 
 const AGENTS_FILES = ["AGENTS.md", ".claude/AGENTS.md"];
 
-/** What git has here or could have: no build output and no packages of others. */
-function repoFiles(cwd: string): string[] {
-  const listed = tryRunGit(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd);
-  if (listed !== null) return splitNul(listed);
-  const look = (dir: string, depth: number): string[] => fs.readdirSync(path.join(cwd, dir), { withFileTypes: true }).flatMap((e) => {
+/** Without build output, packages of others, and the other work trees Claude Code keeps in .claude. */
+export function filesIn(cwd: string, dir: string, depth = 5): string[] {
+  return fs.readdirSync(path.join(cwd, dir), { withFileTypes: true }).flatMap((e) => {
     const at = dir ? `${dir}/${e.name}` : e.name;
-    return e.isFile() ? [at] : e.isDirectory() && depth > 0 && !NOT_PARTS.test(e.name) ? look(at, depth - 1) : [];
+    return e.isFile() ? [at] : e.isDirectory() && depth > 0 && !NOT_PARTS.test(e.name) && at !== ".claude/worktrees" ? filesIn(cwd, at, depth - 1) : [];
   });
-  return look("", 5);
+}
+
+/** What git has here or could have. */
+export function repoFiles(cwd: string): string[] {
+  const listed = tryRunGit(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd);
+  return listed === null ? filesIn(cwd, "") : splitNul(listed);
 }
 
 /** The folder a rule file speaks for: `api` for `api/AGENTS.md` and for `api/.claude/AGENTS.md`. */
@@ -83,6 +99,15 @@ export function blockFiles(cwd: string, named: string[], loaded: RulesCheck["fil
   return { files, leaves: files.includes(main) ? from : [] };
 }
 
+/** Not in the start that 0.6.0 wrote. */
+const onceIsNoRule = (lang: Lang) => {
+  const say = speak(lang);
+  return say(
+    "Seni bir kez düzelttiğimde yalnız o işe uygula. Aynı şeyi ikinci kez söylersem kural yapmayı öner; yazarsan hangi durumda gerektiğini de yaz.",
+    "When I correct you once, apply it to that job only. When I say it a second time, offer to make it a rule; if you write one, say when it applies."
+  );
+};
+
 /**
  * What a project without rules starts with: what an agent cannot find out by itself (how the tests run
  * here, what the user wants to be asked), in the user's own voice. The user changes it from there.
@@ -111,6 +136,7 @@ export function starterRules(cwd: string, name: string, lang: Lang): string {
       "Ask and wait for my yes before: deploying by hand, deleting data or files git does not keep, spending money, sending a message or mail to anybody outside this project. Decide the rest yourself and finish the job."
     ),
     say("İstediğimden daha iyi bir yol görüyorsan başlamadan söyle.", "If you see a better way than the one I asked for, say so before you start."),
+    onceIsNoRule(lang),
     say(
       "Bitince birkaç satırla yaz: neyi değiştirdin, neyi çalıştırarak denedin, neyi denemedin.",
       "When you are done, say in a few lines what you changed, what you tried by running it, and what you did not check."
@@ -118,9 +144,13 @@ export function starterRules(cwd: string, name: string, lang: Lang): string {
   ].join("\n\n") + "\n";
 }
 
-/** The starter as init wrote it, in either language: nobody has made it their own yet. */
+/** The starter as init wrote it, in either language (0.6.0 had one sentence less): nobody has made it their own yet. */
 export function isUntouchedStarter(cwd: string, name: string, text: string): boolean {
-  return (["en", "tr"] as const).some((lang) => starterRules(cwd, name, lang) === text.replace(/\r\n/g, "\n"));
+  const is = text.replace(/\r\n/g, "\n");
+  return (["en", "tr"] as const).some((lang) => {
+    const now = starterRules(cwd, name, lang);
+    return is === now || is === now.replace(`${onceIsNoRule(lang)}\n\n`, "");
+  });
 }
 
 export interface RulesCheck {
@@ -134,12 +164,25 @@ export interface RulesCheck {
   loud: string[];
   /** Every AGENTS.md that a CLAUDE.md switches off without importing it. */
   agentsUnread: string[];
-  /** Rule files of single folders: read when a file next to them is opened. */
+  /** Rule files of single folders, and rules with `paths`: read when a file they speak for is opened. */
   later: string[];
+  /** Lines with a date: often a rule made after one event. */
+  dated: string[];
+  /** What says at every start what it is good for (`chars` long), and is read when it is used. */
+  onDemand: Array<{ kind: "skill" | "agent" | "command"; path: string; chars: number; lines: number }>;
+  /** Hooks whose output becomes part of every session: event and command. */
+  hooks: string[];
+  /** What only this user has on this machine; `cut`: longer than Claude Code reads. */
+  own: Array<{ path: string; root: string; lines: number; cut: boolean }>;
+  /** The user's own skills (how many describe themselves, and in how many characters) and hooks, for all projects. */
+  ownSkills: { count: number; chars: number };
+  ownHooks: string[];
 }
 
 const LOUD =
   /(?<![\p{L}\p{N}_])(NEVER|ALWAYS|MUST|IMPORTANT|CRITICAL|MANDATORY|FORBIDDEN|DO NOT|DON'T|ASLA|MUTLAKA|KESİNLİKLE|ZORUNLU|YASAK|KRİTİK|ÖNEMLİ|DİKKAT|HER ZAMAN|YAPMA)(?![\p{L}\p{N}_])|!!/u;
+
+const DATED = /(?<![\w-])(20\d\d-\d\d-\d\d|\d{1,2}[./]\d{1,2}[./]20\d\d)(?![\w-])/;
 
 const spaces = (s: string) => s.replace(/[^\n]/g, " ");
 
@@ -160,7 +203,7 @@ function loadedFiles(cwd: string, main: string[]): Array<{ file: string; text: s
     for (const line of prose(raw).text) {
       for (const [, name] of line.replace(/`[^`]*`/g, spaces).matchAll(/(?:^|\s)@([\w.-][\w./\-ğüşıöçĞÜŞİÖÇ]*)/g)) {
         const next = path.resolve(path.dirname(file), name!.replace(/[.,;:]$/, ""));
-        if (!inside(cwd, next).startsWith("..")) add(next, hops - 1);
+        if (isWithin(cwd, next)) add(next, hops - 1);
       }
     }
   };
@@ -168,39 +211,101 @@ function loadedFiles(cwd: string, main: string[]): Array<{ file: string; text: s
   return out;
 }
 
-/** `.claude/rules/**.md`; one with `paths` is loaded only when a file it names is opened. */
-function alwaysRules(cwd: string): string[] {
-  const dir = path.join(cwd, ".claude", "rules");
-  if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return [];
-  const names = (fs.readdirSync(dir, { recursive: true }) as string[]).filter((n) => n.endsWith(".md") && isFile(path.join(dir, n)));
-  return names.sort().map((n) => `.claude/rules/${n.replaceAll("\\", "/")}`).filter((f) => {
-    const [first, ...rest] = readText(path.join(cwd, f)).split("\n");
-    return first !== "---" || !rest.slice(0, rest.indexOf("---")).some((l) => l.startsWith("paths:"));
+/** Every Markdown file in a folder of the project, by name. */
+function markdownIn(cwd: string, dir: string): string[] {
+  const at = path.join(cwd, dir);
+  if (!fs.statSync(at, { throwIfNoEntry: false })?.isDirectory()) return [];
+  const names = (fs.readdirSync(at, { recursive: true }) as string[]).filter((n) => n.endsWith(".md") && isFile(path.join(at, n)));
+  return names.sort().map((n) => `${dir}/${n.replaceAll("\\", "/")}`);
+}
+
+/** What stands above the text between two `---`: a value may go on in the lines below its name. */
+function frontMatter(raw: string): { values: Map<string, string>; body: string } {
+  const lines = raw.split("\n");
+  const end = lines[0] === "---" ? lines.indexOf("---", 1) : -1;
+  const values = new Map<string, string>();
+  let name = "";
+  for (const line of lines.slice(1, Math.max(end, 1))) {
+    const [, key, value] = /^([\w-]+):(.*)$/.exec(line) ?? [];
+    if (key) name = key;
+    const text = (value ?? line).trim();
+    if (!/^[|>][+-]?$/.test(text)) values.set(name, `${values.get(name) ?? ""} ${text}`.trim());
+  }
+  return { values, body: lines.slice(end + 1).join("\n") };
+}
+
+/** One with `paths` is loaded only when a file it names is opened. */
+const hasPaths = (cwd: string, rule: string) => frontMatter(readText(path.join(cwd, rule))).values.has("paths");
+
+/** Skills, agents and commands in a `.claude` folder: https://code.claude.com/docs/en/skills */
+function onDemand(folder: string): RulesCheck["onDemand"] {
+  const dir = path.join(folder, "skills");
+  const names = fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() ? fs.readdirSync(dir).sort() : [];
+  const skills = names.map((n) => `skills/${n}/SKILL.md`).filter((f) => isFile(path.join(folder, f)));
+  const all = [
+    ...skills.map((f) => ({ kind: "skill" as const, path: f })),
+    ...markdownIn(folder, "agents").map((f) => ({ kind: "agent" as const, path: f })),
+    ...markdownIn(folder, "commands").map((f) => ({ kind: "command" as const, path: f }))
+  ];
+  return all.map((d) => {
+    const text = readText(path.join(folder, d.path));
+    const { values, body } = frontMatter(text);
+    const says = [values.get("description") || (body.split("\n").find((l) => l.trim()) ?? "").trim(), values.get("when_to_use")].filter(Boolean).join(" ");
+    return { kind: d.kind, path: `.claude/${d.path}`, chars: values.get("disable-model-invocation") === "true" ? 0 : says.replace(/^(["'])(.*)\1$/, "$2").length, lines: text.trimEnd().split("\n").length };
   });
+}
+
+/** https://code.claude.com/docs/en/hooks: what these two print is read like a message. */
+function talkingHooks(folder: string): string[] {
+  return ["settings.json", "settings.local.json"].flatMap((f) => {
+    try {
+      const hooks = JSON.parse(readText(path.join(folder, f))).hooks ?? {};
+      return ["SessionStart", "UserPromptSubmit"].flatMap((event) =>
+        (hooks[event] ?? []).flatMap((g: { hooks?: Array<{ command?: string; args?: string[]; url?: string }> }) => (g.hooks ?? []).map((h) => `${event}  ${[h.command ?? h.url ?? "?", ...(h.args ?? [])].join(" ")}`)));
+    } catch {
+      return []; // no such file, or one that Claude Code cannot read either
+    }
+  });
+}
+
+/** The user's own rules for all projects, and the notes Claude Code keeps for this one: in all work trees the same. */
+function ownFiles(cwd: string, roots: string[]): RulesCheck["own"] {
+  const git = tryRunGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd)?.trim();
+  const project = git && path.basename(git) === ".git" ? path.dirname(git) : cwd;
+  return roots.flatMap((root) => [path.join(root, "CLAUDE.md"), ...markdownIn(root, "rules").filter((f) => !hasPaths(root, f)).map((f) => path.join(root, f)), ...claudeProjectMemoryDirs(project, [root]).map((dir) => path.join(dir, "MEMORY.md"))]
+    .filter(isFile)
+    .map((file) => {
+      const lines = readText(file).trimEnd().split("\n").length;
+      return { path: file, root, lines, cut: path.basename(file) === "MEMORY.md" && (lines > NOTES.lines || fs.statSync(file).size > NOTES.bytes) };
+    }));
 }
 
 const SHELL = /^(|sh|bash|zsh|shell|console|terminal|powershell|pwsh|cmd|bat)$/i;
 
-/** The lines without HTML comments and code blocks (neither is a rule), and the commands that stand in those blocks. */
-function prose(raw: string): { text: string[]; commands: string[] } {
-  // A comment that is never closed is none. By hand: a pattern would look for the end from every start again.
+/** Without HTML comments: an agent does not see them. One that is never closed is none. */
+export function bare(raw: string): string {
+  // By hand: a pattern would look for the end from every start again.
   const lastEnd = raw.lastIndexOf("-->");
-  let open = "";
-  let shell = false;
-  let bare = "";
+  let out = "";
   for (let at = 0; ; ) {
     const start = raw.indexOf("<!--", at);
     if (start < 0 || start > lastEnd) {
-      bare += raw.slice(at);
-      break;
+      return out + raw.slice(at);
     }
     const end = raw.indexOf("-->", start) + 3;
-    bare += raw.slice(at, start) + spaces(raw.slice(start, end));
+    out += raw.slice(at, start) + spaces(raw.slice(start, end));
     at = end;
   }
+}
+
+/** The lines without comments and code blocks (neither is a rule), what stands in those blocks, and which of it are commands. */
+export function prose(raw: string): { text: string[]; code: string[]; commands: string[] } {
+  let open = "";
+  let shell = false;
   const text: string[] = [];
+  const code: string[] = [];
   const commands: string[] = [];
-  for (const line of bare.split("\n")) {
+  for (const line of bare(raw).split("\n")) {
     const mark = /^\s*(`{3,}|~{3,})([^`]*)$/.exec(line);
     const inBlock = open !== "";
     if (!inBlock && mark) {
@@ -208,9 +313,10 @@ function prose(raw: string): { text: string[]; commands: string[] } {
       shell = SHELL.test(mark[2]!.trim().split(/[\s{]/)[0]!);
     } else if (inBlock && mark && mark[1]!.startsWith(open) && !mark[2]!.trim()) open = "";
     text.push(inBlock || mark ? "" : line);
+    code.push(inBlock && !mark ? line : "");
     commands.push(inBlock && !mark && shell ? line : "");
   }
-  return { text, commands };
+  return { text, code, commands };
 }
 
 /** `npm run x`, where x can only be a script: yarn and bun also run programs, and a flag or a file may follow. */
@@ -222,13 +328,22 @@ function namedScripts(command: string): string[] {
   });
 }
 
-export function checkRules(cwd: string): RulesCheck {
-  const result: RulesCheck = { files: [], missing: [], twice: [], loud: [], agentsUnread: [], later: [] };
+export function checkRules(cwd: string, roots: string[] = claudeConfigRoots()): RulesCheck {
+  const rules = markdownIn(cwd, ".claude/rules");
+  const claudeDir = path.join(cwd, ".claude");
+  const homes = roots.filter((r) => fs.existsSync(r) && !(fs.existsSync(claudeDir) && real(r) === real(claudeDir))); // in the home folder both are one
+  const ownSkills = homes.flatMap(onDemand).filter((o) => o.kind === "skill" && o.chars > 0);
+  const result: RulesCheck = {
+    files: [], missing: [], twice: [], loud: [], agentsUnread: [], later: rules.filter((f) => hasPaths(cwd, f)), dated: [],
+    onDemand: onDemand(claudeDir), hooks: talkingHooks(claudeDir),
+    own: [], ownSkills: { count: ownSkills.length, chars: ownSkills.reduce((n, o) => n + Math.min(o.chars, SHOWN), 0) }, ownHooks: homes.flatMap(talkingHooks)
+  };
   const claude = CLAUDE_FILES.filter((f) => isFile(path.join(cwd, f)));
-  const loaded = loadedFiles(cwd, [...(claude.length > 0 ? claude : AGENTS_FILES), ...alwaysRules(cwd)]);
+  const loaded = loadedFiles(cwd, [...(claude.length > 0 ? claude : AGENTS_FILES), ...rules.filter((f) => !result.later.includes(f))]);
   const tracked = repoFiles(cwd);
 
   const read = new Set(loaded.map((l) => real(l.file)));
+  result.own = ownFiles(cwd, homes).filter((o) => !read.has(real(o.path)));
   const own = folderRules(tracked).filter((f) => !folderOf(f).split("/").some((dir) => NOT_PARTS.test(dir)));
   for (const f of new Set([...AGENTS_FILES, ...own])) {
     const file = path.join(cwd, f);
@@ -237,7 +352,8 @@ export function checkRules(cwd: string): RulesCheck {
     const off = f.endsWith("AGENTS.md") && (claude.length > 0 || next.length > 0) && !loadedFiles(path.join(cwd, folderOf(f)), next).some((l) => real(l.file) === real(file));
     (off ? result.agentsUnread : result.later).push(f);
   }
-  if (loaded.length === 0) return result;
+  const used = result.onDemand.map((o) => ({ file: path.join(cwd, o.path), text: readText(path.join(cwd, o.path)) }));
+  if (loaded.length + used.length === 0) return result;
 
   const packages = tracked.filter((f) => /(^|\/)package\.json$/.test(f)).map((f) => path.dirname(path.join(cwd, f)));
   const scripts = new Set(packages.flatMap((dir) => Object.keys(readScripts(dir))));
@@ -264,9 +380,10 @@ export function checkRules(cwd: string): RulesCheck {
   const first = new Map<string, string>();
   const looked = new Set<string>();
   const gone: Array<{ at: string; what: string; file: boolean }> = [];
-  for (const { file, text } of loaded) {
+  for (const [n, { file, text }] of [...loaded, ...used].entries()) {
+    const atStart = n < loaded.length;
     const rel = inside(cwd, file);
-    result.files.push({ path: rel, lines: text.trimEnd().split("\n").length });
+    if (atStart) result.files.push({ path: rel, lines: text.trimEnd().split("\n").length });
     const raw = text.split("\n");
     const { text: lines, commands } = prose(text);
     let ours = false;
@@ -287,13 +404,15 @@ export function checkRules(cwd: string): RulesCheck {
         looked.add(what);
         if (!scripts.has(what.split(" ")[2]!)) gone.push({ at, what, file: false });
       }
-      if (LOUD.test(line.split("`").filter((_, n) => n % 2 === 0).join(" "))) result.loud.push(at);
+      const plain = line.split("`").filter((_, n) => n % 2 === 0).join(" ");
+      if (atStart && LOUD.test(plain)) result.loud.push(at);
+      if (atStart && DATED.test(plain)) result.dated.push(at);
       const words = line.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
       if (/^\s*[#|]/.test(line) || words.length < 6) continue;
       const key = words.join(" ");
       const also = first.get(key);
       if (also) result.twice.push({ at, also, text: line.trim() });
-      else first.set(key, at);
+      else if (atStart) first.set(key, at);
     }
   }
   // Build output is not there until somebody builds. One question to git for all of them.
@@ -303,18 +422,34 @@ export function checkRules(cwd: string): RulesCheck {
   return result;
 }
 
-const total = (c: RulesCheck) => c.files.reduce((n, f) => n + f.lines, 0);
+export const totalLines = (c: Pick<RulesCheck, "files">) => c.files.reduce((n, f) => n + f.lines, 0);
+/** What the descriptions of all skills take in every session. */
+export const totalChars = (c: Pick<RulesCheck, "onDemand">) => c.onDemand.filter((o) => o.kind === "skill").reduce((n, o) => n + Math.min(o.chars, SHOWN), 0);
+export const num = (n: number) => n.toLocaleString(say("tr-TR", "en-US"));
+/** In a skill, a path that is not there may be an example. */
+const surelyMissing = (c: RulesCheck) => c.missing.filter((m) => c.files.some((f) => m.at.startsWith(`${f.path}:`)));
 
 /** One line for init and doctor; null when there is nothing worth a word. */
 export function rulesSummary(c: RulesCheck): string | null {
+  const missing = surelyMissing(c).length;
+  const skills = c.onDemand.filter((o) => o.kind === "skill" && o.chars > 0);
+  const tooLong = skills.filter((o) => o.chars > SHOWN).length;
   const parts = [
     ...c.files.filter((f) => f.lines > LONG).map((f) => say(
       `${f.path} ${f.lines} satır ve her oturumun başında okunuyor (Anthropic'in önerisi: 200'den az)`,
       `${f.path} has ${f.lines} lines and is read at the start of every session (Anthropic's advice: under 200)`
     )),
-    c.missing.length > 0 && say(
-      `andığı ${c.missing.length} dosya ya da komut yok`,
-      `${plural(c.missing.length, "file or command", "files or commands")} it names ${c.missing.length === 1 ? "is" : "are"} not there`
+    totalChars(c) > ROOM && say(
+      `${skills.length} skill kendini ${num(totalChars(c))} karakterle tanıtıyor (Claude Code hepsine bağlamın %1'ini ayırır; sığmayanın tanıtımı düşer)`,
+      `${skills.length} skills describe themselves in ${num(totalChars(c))} characters (Claude Code has 1% of the context window for all of them and drops the descriptions that do not fit)`
+    ),
+    tooLong > 0 && say(
+      `${tooLong} skill tanıtımının ${num(SHOWN)} karakterden sonrası okunmuyor`,
+      `${plural(tooLong, "skill description")} ${tooLong === 1 ? "is" : "are"} cut off at ${num(SHOWN)} characters`
+    ),
+    missing > 0 && say(
+      `andığı ${missing} dosya ya da komut yok`,
+      `${plural(missing, "file or command", "files or commands")} it names ${missing === 1 ? "is" : "are"} not there`
     ),
     c.twice.length > 0 && say(`${c.twice.length} satır iki kez yazılmış`, `${plural(c.twice.length, "line")} ${c.twice.length === 1 ? "stands" : "stand"} there twice`),
     c.loud.length >= 5 && say(`${c.loud.length} satır bağırıyor`, `${plural(c.loud.length, "line")} shout`),
@@ -330,18 +465,50 @@ export function rulesSummary(c: RulesCheck): string | null {
 export function rulesReport(c: RulesCheck): string {
   const some = <T>(title: string, items: T[], show: (item: T) => string): string[] =>
     items.length === 0 ? [] : ["", title, ...items.slice(0, 30).map((i) => `  ${show(i)}`), ...(items.length > 30 ? [say(`  … ve ${items.length - 30} tane daha`, `  … and ${items.length - 30} more`)] : [])];
+  const places = (all: string[]) => `${all.slice(0, 20).join(", ")}${all.length > 20 ? say(` … ve ${all.length - 20} tane daha`, ` … and ${all.length - 20} more`) : ""}`;
+  const hook = (h: string) => (h.length > 140 ? `${h.slice(0, 140)}…` : h);
+  const describe = (kind: RulesCheck["onDemand"][number]["kind"], count: (n: number) => string): string[] => {
+    const all = c.onDemand.filter((o) => o.kind === kind);
+    const shown = all.filter((o) => o.chars > 0).sort((a, b) => b.chars - a.chars);
+    if (all.length === 0) return [];
+    const chars = shown.reduce((n, o) => n + (kind === "skill" ? Math.min(o.chars, SHOWN) : o.chars), 0);
+    return [
+      `  ${count(all.length)}: ${say(`${num(chars)} karakter tanıtım`, `${num(chars)} characters of description`)}`,
+      ...shown.slice(0, 5).map((o) => `    ${o.path}  ${num(o.chars)}${kind === "skill" && o.chars > SHOWN ? say(` (${num(SHOWN)} karakterden sonrası okunmuyor)`, ` (cut off at ${num(SHOWN)})`) : ""}`)
+    ];
+  };
+  const skills = describe("skill", (n) => say(`${n} skill`, plural(n, "skill")));
+  const later = [...skills, ...describe("agent", (n) => say(`${n} ajan`, plural(n, "agent"))), ...describe("command", (n) => say(`${n} komut`, plural(n, "command")))];
+  const longSkills = c.onDemand.filter((o) => o.kind === "skill" && o.lines > 500);
   const out = [
     c.files.length > 0
-      ? say(`Her oturumun başında okunan: ${total(c)} satır`, `Read at the start of every session: ${plural(total(c), "line")}`)
+      ? say(`Her oturumun başında okunan: ${totalLines(c)} satır`, `Read at the start of every session: ${plural(totalLines(c), "line")}`)
       : say("Oturum başında okunan bir şey yok. 'trunkmates init' kısa bir başlangıç yazar.", "Nothing is read at the start of a session. 'trunkmates init' writes a short start."),
     ...c.files.map((f) => `  ${f.path}  ${f.lines}`),
-    ...some(say("Sonra, yanındaki bir dosya açılınca okunan:", "Read later, when a file next to it is opened:"), c.later, (f) => f),
+    ...(later.length > 0 ? ["", say("Başta yalnız tanıtımı okunan, kullanılınca açılan (en uzun tanıtımlar önce):", "Only described at the start, opened when it is used (the longest descriptions first):"), ...later] : []),
+    ...(skills.length > 0 ? [say(
+      "  Claude Code bütün skill'lerin tanıtımına birlikte bağlam penceresinin %1'ini ayırır (kabaca 200 bin token'da 8.000, 1 milyonda\n  40.000 karakter); sığmayınca en az kullandıklarınızın tanıtımı düşer. Eklentilerinkiler dahil hepsini /context ve /skill-doctor gösterir.",
+      "  Claude Code has 1% of the context window for the descriptions of all skills together (roughly 8,000 characters at 200K tokens, 40,000\n  at 1M); what does not fit is dropped, the skills you use least first. /context and /skill-doctor show all of them, those of plugins too."
+    )] : []),
+    ...some(say("Her oturuma ya da her mesaja metin ekleyebilen kancalar:", "Hooks that can add text to every session or every message:"), c.hooks, hook),
+    ...some(say("Yalnız sizde, bu bilgisayarda:", "Only yours, on this computer:"), [
+      ...c.own.map((o) => `${shortPath(o.path)}  ${o.lines}${o.cut ? say("  (yalnız ilk 200 satırı ya da 25 KB'ı okunur)", "  (only the first 200 lines or 25 KB are read)") : ""}`),
+      ...(c.ownSkills.count > 0 ? [say(`${c.ownSkills.count} skill: ${num(c.ownSkills.chars)} karakter tanıtım`, `${plural(c.ownSkills.count, "skill")}: ${num(c.ownSkills.chars)} characters of description`)] : []),
+      ...c.ownHooks.map(hook)
+    ], (l) => l),
+    ...some(say("Sonra, ilgili bir dosya açılınca okunan:", "Read later, when a file it speaks for is opened:"), c.later, (f) => f),
+    ...some(say("500 satırdan uzun skill (Anthropic'in önerisi: daha kısa, ayrıntısı ayrı dosyada):", "Skills of more than 500 lines (Anthropic's advice: shorter, with the details in files of their own):"), longSkills, (o) => `${o.path}  ${o.lines}`),
     ...some(say("Anılıyor ama yok:", "Named, but not there:"), c.missing, (m) => `${m.at}  ${m.what}`),
     ...some(say("İki kez yazılmış:", "Written twice:"), c.twice, (t) => `${t.at} = ${t.also}  ${t.text.length > 90 ? `${t.text.slice(0, 90)}…` : t.text}`),
     ...some(
       say("Bağıran satırlar (yeni modeller sakin söyleneni de tutar; bağırınca aşırıya kaçar):", "Lines that shout (newer models follow a calm sentence too, and overdo a loud one):"),
       c.loud.length > 0 ? [c.loud] : [],
-      (l) => `${l.slice(0, 20).join(", ")}${l.length > 20 ? say(` … ve ${l.length - 20} tane daha`, ` … and ${l.length - 20} more`) : ""}`
+      places
+    ),
+    ...some(
+      say("Tarih taşıyan satırlar (çoğu kez tek bir olaydan doğmuş bir kural; hâlâ geçerli mi?):", "Lines with a date (often a rule made after one event; does it still count?):"),
+      c.dated.length > 0 ? [c.dated] : [],
+      places
     )
   ];
   if (c.agentsUnread.length > 0) out.push(
@@ -351,19 +518,47 @@ export function rulesReport(c: RulesCheck): string {
       "  Claude Code does not read an AGENTS.md that stands next to a CLAUDE.md, and with a CLAUDE.md at the top it reads none in any folder. Where one is meant to count, put the line '@AGENTS.md' into a CLAUDE.md next to it."
     )
   );
-  if (!rulesSummary(c)) return c.files.length === 0 ? out.join("\n") : [...out, "", say("Toplanacak bir şey yok.", "Nothing to tidy up.")].join("\n");
-  return [...out, "", say(
-    `Toparlamak için bunu ajana verin (ya da ajansanız böyle yapın):
-  Yukarıdaki dosyaları oku ve şimdilik hiçbir şeyi değiştirme. Her kural için bir satırlık tablo çıkar: kalsın, kısalsın
-  ya da gitsin; nedeni. Gidecekler: koda bakınca görünen, artık doğru olmayan, iki kez yazılmış ya da her projede geçerli
-  genel öğüt. Birbiriyle çelişen kuralları yan yana göster ve hangisinin geçerli olduğunu sor. Kalacaklar: komutlar,
-  tercihler, bilinen tuzaklar, neyin önce sorulacağı. Bir klasöre ait olan .claude/rules/ altına, o klasörün yoluyla
-  taşınabilir. Tabloyu kullanıcıya göster ve evet demesini bekle; sonra eski hâli commit'te kalsın diye ayrı bir commit'le uygula.`,
-    `To tidy up, give this to an agent (or do it, if you are one):
-  Read the files above and change nothing yet. Make a table with one line per rule: keep, shorten or drop, and why. Drop
-  what the code shows by itself, what is no longer true, what stands there twice, and general advice that fits any project.
-  Put rules that contradict each other side by side and ask which one counts. Keep commands, preferences, known pitfalls
-  and what has to be asked first. What belongs to one folder can move to .claude/rules/ with the path of that folder. Show
-  the user the table and wait for their yes; then apply it as a commit of its own, so that the old text stays in git.`
-  )].join("\n");
+  if (c.files.length + c.onDemand.length === 0) return out.join("\n");
+  // What no longer holds, and what contradicts something else, only a reader sees: the steps are there for a tidy file as well.
+  return [...out, "", ...(rulesSummary(c) ? [] : [say("Başka göze çarpan bir şey yok.", "Nothing else stands out."), ""]), howToTidy()].join("\n");
 }
+
+/** For the agent the user asks, or that asks itself: nothing is changed before the user has said yes. */
+const howToTidy = () => say(
+`Toparlamak için bunu ajana verin (ya da ajansanız böyle yapın):
+  1. Önce yalnız bak, hiçbir şeyi değiştirme: yukarıdaki dosyalar ve oturumunun başında önüne konanlar (skill listesi,
+     kancaların bastığı metin). Listede sonu … ile biten tanıtım yer yetmediği için kesilmiştir.
+  2. Kullanıcıya kısa bir tablo çıkar: dosya ya da kural, ne zaman okunduğu, kalsın / kısalsın / taşınsın / gitsin, nedeni.
+     Gitsin: koda bakınca görünen, artık doğru olmayan, iki kez yazılmış, her projede geçerli genel öğüt, tek bir olaydan
+     doğup kalıcılaşmış kural. Taşınsın: yalnız bir klasöre ait olan (.claude/rules/ altına, o klasörün yoluyla) ya da
+     yalnız bir iş türüne gereken (bir skill'e). Bu projede kullanılmayan skill'leri de yaz, eklentilerinkiler dahil:
+     eklentiyi kullanıcı /plugin ile kapatır.
+  3. Kalsın: komutlar, yollar, fiyatlar, tarihler, tercihler, bilinen tuzaklar, neyin önce sorulacağı. Birbiriyle çelişen
+     kuralları yan yana göster; hangisinin geçerli olduğuna kullanıcı karar verir.
+  4. Dur ve evet demesini bekle. Sonra 'trunkmates rules --save' ile kopyasını al ve tabloyu ayrı bir commit'le uygula.
+     Hiçbir skill'i ya da notu silme: kullanılmayanı .claude/skills-unused/ altına taşı ya da başlığına
+     'disable-model-invocation: true' yaz (tanıtımı oturumlardan çıkar, adıyla çağrılınca yine çalışır).
+  5. Şu üç kuralı öner, yalnız isterse ekle: "İstediğimden daha iyi bir yol görüyorsan başlamadan söyle." · "Şunlardan önce
+     bana sor: [kullanıcı saysın]. Gerisinde sormadan devam et." · "Seni bir kez düzelttiğimde yalnız o işe uygula; aynı
+     şeyi ikinci kez söylersem kural yapmayı öner."
+  6. Bitince 'trunkmates rules --compare': boyutun öncesi ve sonrası, neyin nereye taşındığı ve eski metinden hiçbir yerde
+     kalmayan komut, yol ve sayılar. Tabloda olmayan bir kaybı geri koy; emin olamadığın yerleri kullanıcıya yaz.`,
+`To tidy up, give this to an agent (or do it, if you are one):
+  1. First only look, and change nothing yet: the files above, and what was put in front of you at the start of your session
+     (the list of skills, what the hooks printed). A description in that list that ends in … was cut for lack of room.
+  2. Make the user a short table: file or rule, when it is read, keep / shorten / move / drop, and why. Drop what the code
+     shows by itself, what is no longer true, what stands there twice, general advice that fits any project, and a rule that
+     one single event left behind. Move what belongs to one folder (to .claude/rules/ with the path of that folder) or to
+     one kind of job (into a skill). Name the skills nobody uses in this project, too, those of plugins included: the user
+     turns a plugin off with /plugin.
+  3. Keep commands, paths, prices, dates, preferences, known pitfalls, and what has to be asked first. Put rules that
+     contradict each other side by side; the user decides which one counts.
+  4. Stop, and wait for their yes. Then 'trunkmates rules --save' keeps a copy, and you apply the table as a commit of its own.
+     Delete no skill and no note: move what nobody uses to .claude/skills-unused/, or write 'disable-model-invocation: true'
+     into its header (its description leaves the sessions; called by its name, it still works).
+  5. Offer these three rules, and add them only if the user wants them: "If you see a better way than the one I asked for,
+     say so before you start." · "Ask me before: [the user names them]. Decide the rest yourself." · "When I correct you
+     once, apply it to that job only; when I say it a second time, offer to make it a rule."
+  6. At the end, 'trunkmates rules --compare': the size before and after, what moved where, and which commands, paths and
+     numbers of the old text stand nowhere any more. Put back what the table did not name; tell the user where you were not sure.`
+);
