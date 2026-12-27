@@ -14,6 +14,17 @@ speakAs(() => "en");
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), "index.js");
 const NOBODY = path.join(os.tmpdir(), "ab-nobody");
+/** Windows lets only some accounts create a link to a file. */
+const LINKS = ((): string | false => {
+  const at = path.join(os.tmpdir(), `ab-tidy-link-${process.pid}`);
+  try {
+    fs.symlinkSync("nowhere", at);
+    fs.rmSync(at);
+    return false;
+  } catch {
+    return "needs the right to create links";
+  }
+})();
 
 const write = (dir: string, files: Record<string, string>) => {
   for (const [f, text] of Object.entries(files)) {
@@ -116,6 +127,29 @@ describe("what else comes to an agent at the start", { concurrency: 6 }, () => {
     const out = rulesReport(c);
     assert.match(out, /only yours[^]*tone\.md +2[^]*1 skill[^\n]*14 char[^]*SessionStart  node greet\.mjs/i);
     assert.equal(rulesSummary(c), null);
+  }));
+
+  it("a hook is named by its event and its script, never by what else stands in the command", withRepo({ "CLAUDE.md": "Mine.\n" }, (dir) => {
+    const hidden = ["s3cr", "et"].join("");
+    const hook = (command: string, args?: string[]) => ({ type: "command", command, args });
+    write(dir, { ".claude/settings.json": JSON.stringify({ hooks: { SessionStart: [{ hooks: [
+      hook("\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/start.sh"),
+      hook(`KEY=${hidden} node hooks/a.mjs --token ${hidden} --key=${hidden}.js`),
+      hook(`curl -H "Authorization: Bearer ${hidden}" https://me:${hidden}@api.example/${hidden}/run.sh`),
+      hook(`bash -c 'KEY=${hidden} ./b.sh'`),
+      hook("node", ["my hooks/c.mjs", hidden]),
+      hook(`KEY=${hidden}`),
+      { type: "http", url: `https://me:${hidden}@api.example/${hidden}?key=${hidden}` },
+      { type: "http", url: hidden },
+      hook("node old.js && node \"C:/my hooks/d.ts\""),
+      hook("C:/Program Files/node.exe", ["a.mjs"])
+    ] }] } }) });
+    const c = check(dir);
+    assert.deepEqual(c.hooks.map((h) => h.replace("SessionStart  ", "")), [
+      "$CLAUDE_PROJECT_DIR/.claude/hooks/start.sh", "node hooks/a.mjs …", "curl …", "bash …", "node c.mjs …", "…", "https://api.example …", "…",
+      "node old.js … d.ts", "node.exe a.mjs"
+    ]);
+    assert.ok(!rulesReport(c).includes(hidden));
   }));
 
   it("a description Claude Code cuts off is worth a word, and so are more than it can show", withRepo({
@@ -418,6 +452,53 @@ describe("tidying up without losing anything", { concurrency: 6 }, () => {
     assert.notEqual(a.at, b.at);
     assert.equal(fs.readFileSync(path.join(dir, a.at, "project/CLAUDE.md"), "utf8"), "One.\n");
     assert.deepEqual(compareRules(dir, check(dir))!.lines, [2, 2]);
+  }));
+
+  it("a repository from somebody else leads the copy nowhere else", withRepo({ "CLAUDE.md": "Mine.\n" }, async (dir) => {
+    const elsewhere = `${dir}-home`;
+    write(elsewhere, { "keep.txt": "Keep.\n" });
+    fs.symlinkSync(elsewhere, path.join(dir, ".agent-brain-local"), "junction");
+    assert.throws(() => saveRules(dir, check(dir)), /\.agent-brain-local[^]*nothing was written/i);
+    assert.match(await run(dir, NOBODY, "rules", "--save"), /nothing was written/i);
+    assert.deepEqual(fs.readdirSync(elsewhere), ["keep.txt"]);
+    write(elsewhere, { "rules-9/copy.json": JSON.stringify({ at: "2026-01-01", lines: 1, chars: 0, files: [] }) });
+    assert.throws(() => compareRules(dir, check(dir)), /\.agent-brain-local/);
+  }));
+
+  it("a copy that names a file outside of its folder is none of ours", withRepo({ "CLAUDE.md": "Mine.\n" }, (dir) => {
+    write(`${dir}-home`, { "private.md": "The door code is `48151623`.\n" });
+    const { at } = saveRules(dir, check(dir));
+    const file = path.join(dir, at, "copy.json");
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    write(dir, { ".agent-brain-local/credentials.json": "{ \"key\": \"48151623\" }\n" });
+    fs.symlinkSync(`${dir}-home`, path.join(dir, at, "linked"), "junction");
+    for (const copy of [`../../../${path.basename(dir)}-home/private.md`, "../credentials.json", "project/../../credentials.json", "..\\credentials.json", "linked/private.md", path.join(`${dir}-home`, "private.md"), 7]) {
+      fs.writeFileSync(file, JSON.stringify({ ...saved, files: [{ from: "OLD.md", copy }] }));
+      assert.throws(() => compareRules(dir, check(dir)), (err: Error) => !err.message.includes("48151623"), String(copy));
+    }
+    for (const broken of ["{", "null", "[]", JSON.stringify({ ...saved, files: "all" }), JSON.stringify({ ...saved, lines: "many" })]) {
+      fs.writeFileSync(file, broken);
+      assert.throws(() => compareRules(dir, check(dir)), /rules --save/, broken);
+    }
+  }));
+
+  it("a copy that came with the repository is not the user's", withRepo({
+    "CLAUDE.md": "Run `npm run seed` first.\n",
+    ".agent-brain-local/rules-9999-01-01T00-00-00/copy.json": JSON.stringify({ at: "9999-01-01T00:00:00Z", lines: 1, chars: 0, files: [] })
+  }, (dir) => {
+    assert.equal(compareRules(dir, check(dir)), null);
+    saveRules(dir, check(dir));
+    fs.writeFileSync(path.join(dir, "CLAUDE.md"), "Mine.\n");
+    assert.deepEqual(compareRules(dir, check(dir))!.lost.map((l) => l.what), ["npm run seed"]);
+  }));
+
+  it("a long report does not go through a link either", { skip: LINKS }, withRepo({ "CLAUDE.md": Array.from({ length: 60 }, (_, i) => `Port ${9000 + i} is for shop ${i}.`).join("\n") }, async (dir) => {
+    write(`${dir}-home`, { "keep.txt": "Keep.\n" });
+    const { at } = saveRules(dir, check(dir));
+    fs.symlinkSync(path.join(`${dir}-home`, "keep.txt"), path.join(dir, at, "compare.txt"));
+    fs.writeFileSync(path.join(dir, "CLAUDE.md"), "Mine.\n");
+    assert.match(await run(dir, NOBODY, "rules", "--compare"), /compare\.txt[^]*nothing was written/i);
+    assert.equal(fs.readFileSync(path.join(`${dir}-home`, "keep.txt"), "utf8"), "Keep.\n");
   }));
 
   it("the command line does all three, and says so when there is no copy yet", withRepo({ "CLAUDE.md": before }, async (dir) => {

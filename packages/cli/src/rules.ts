@@ -255,13 +255,26 @@ function onDemand(folder: string): RulesCheck["onDemand"] {
   });
 }
 
+interface Hook { command?: string; args?: string[]; url?: string }
+
+const SCRIPT = /\.([cm]?[jt]sx?|py|sh|bash|zsh|ps1|rb|pl|php|lua|cmd|bat|exe)$/i;
+
+/** The program and its scripts. The rest of a command may be a key, and an agent reads this: it is only there as "…". */
+function hookName({ command, args, url }: Hook): string {
+  if (!command) return url && URL.canParse(url) && new URL(url).host ? `${new URL(url).origin} …` : "…";
+  const words = args ? [command, ...args] : (command.match(/(?:"[^"]*"|'[^']*'|[^\s"';&|()])+/g) ?? []).map((w) => w.replace(/["']/g, ""));
+  while (words.length > 0 && /^\w+=/.test(words[0]!)) words.shift();
+  const shown = words.map((w, i) => (/=|:\/\//.test(w) || (i > 0 && !SCRIPT.test(w)) ? "…" : /\s/.test(w) ? w.split(/[\s\\/]/).at(-1)! : w));
+  return shown.filter((w, i) => w !== "…" || shown[i - 1] !== "…").join(" ") || "…";
+}
+
 /** https://code.claude.com/docs/en/hooks: what these two print is read like a message. */
 function talkingHooks(folder: string): string[] {
   return ["settings.json", "settings.local.json"].flatMap((f) => {
     try {
       const hooks = JSON.parse(readText(path.join(folder, f))).hooks ?? {};
       return ["SessionStart", "UserPromptSubmit"].flatMap((event) =>
-        (hooks[event] ?? []).flatMap((g: { hooks?: Array<{ command?: string; args?: string[]; url?: string }> }) => (g.hooks ?? []).map((h) => `${event}  ${[h.command ?? h.url ?? "?", ...(h.args ?? [])].join(" ")}`)));
+        (hooks[event] ?? []).flatMap((g: { hooks?: Hook[] }) => (g.hooks ?? []).map((h) => `${event}  ${hookName(h)}`)));
     } catch {
       return []; // no such file, or one that Claude Code cannot read either
     }

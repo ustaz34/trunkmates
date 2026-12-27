@@ -175,6 +175,20 @@ export function isLocalStatePath(relPath: string): boolean {
 }
 
 /**
+ * A path below `.agent-brain-local/`, to read or to write. Never through a link, and never up again: a repository
+ * from somebody else can bring a link along, or a list of files, and both would lead out of the project.
+ */
+export function localStateFile(cwd: string, rel: string): string {
+  const parts = rel.split(/[\\/]/);
+  const isLink = (p: string) => fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink() === true;
+  if (!isLocalStatePath(rel) || parts.includes("..") || parts.some((_, i) => isLink(path.join(cwd, ...parts.slice(0, i + 1))))) throw new Error(say(
+    `${rel} bu projenin ${LOCAL_STATE_DIR}/ klasöründen dışarı çıkıyor (bağlantı ya da ..); hiçbir şey yazılmadı.`,
+    `${rel} leads out of the ${LOCAL_STATE_DIR}/ folder of this project (a link, or ..); nothing was written.`
+  ));
+  return path.join(cwd, rel);
+}
+
+/**
  * Ensures `.agent-brain-local/` is listed in the repo's .gitignore (creates the file if missing).
  * Idempotent: recognises `.agent-brain-local`, `/.agent-brain-local/` etc. Keeps the file's EOL style.
  */

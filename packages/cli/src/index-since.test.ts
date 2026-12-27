@@ -55,11 +55,11 @@ async function withBrain(
   }
 }
 
-function runCli(cwd: string, args: string[]): Promise<{ code: number | null; out: string }> {
+function runCli(cwd: string, args: string[], more: Record<string, string> = {}): Promise<{ code: number | null; out: string }> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [CLI_BIN, ...args], {
       cwd,
-      env: { ...process.env, BRAIN_API_KEY: "abk_test", ...stubBrain(cwd), HOME: cwd, USERPROFILE: cwd }
+      env: { ...process.env, BRAIN_API_KEY: "abk_test", ...stubBrain(cwd), HOME: cwd, USERPROFILE: cwd, ...more }
     });
     let out = "";
     child.stdout.on("data", (c) => (out += String(c)));
@@ -231,6 +231,26 @@ describe("index --since-brain (kod haritası CI olmadan güncel)", () => {
         );
       } finally {
         fs.rmSync(repo, { recursive: true, force: true });
+      }
+    });
+  });
+
+  it("the cache of a repository from somebody else leads nowhere else", async () => {
+    await withBrain({ code_map_sha: null }, async (url, calls) => {
+      const repo = makeRepo(url);
+      const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "ab-since-out-"));
+      try {
+        fs.symlinkSync(elsewhere, path.join(repo, ".agent-brain-local"), "junction");
+        for (const [args, env] of [[["index"], {}], [["index", "--since-brain"], { AGENT_BRAIN_AUTO_INDEX_RUN: "1" }]] as const) {
+          const { code, out } = await runCli(repo, [...args], env);
+          assert.notEqual(code, 0, out);
+          assert.match(out, /\.agent-brain-local/);
+        }
+        assert.deepEqual(fs.readdirSync(elsewhere), []);
+        assert.deepEqual(calls.filter((c) => c.method !== "GET"), []);
+      } finally {
+        fs.rmSync(repo, { recursive: true, force: true });
+        fs.rmSync(elsewhere, { recursive: true, force: true });
       }
     });
   });

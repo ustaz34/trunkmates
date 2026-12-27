@@ -108,6 +108,8 @@ import {
   uncommittedMessage,
   runGit,
   getDirtyPaths,
+  LOCAL_STATE_DIR,
+  localStateFile,
   runShellCommand,
   tryRunGit,
   uncommittedFiles,
@@ -799,7 +801,7 @@ function cmdRules(flags: Record<string, string | boolean>): void {
       const rest = `${diff.folder}/compare.txt`;
       const whole = compareReport(diff);
       const short = compareReport(diff, rest);
-      if (short !== whole) fs.writeFileSync(path.join(cwd, rest), `${whole}\n`);
+      if (short !== whole) fs.writeFileSync(localStateFile(cwd, rest), `${whole}\n`);
       console.log(short);
     } else throw new Error(say(
       "Karşılaştırılacak bir kopya yok. Değiştirmeden önce alınır: trunkmates rules --save",
@@ -2094,8 +2096,7 @@ async function cmdIndex(flags: Record<string, string | boolean>): Promise<void> 
   const client = createClientFromEnv(config, flags);
   const full = Boolean(flags.full);
 
-  const cacheDir = path.join(cwd, ".agent-brain-local");
-  const cachePath = path.join(cacheDir, "index-cache.json");
+  const cachePath = localStateFile(cwd, `${LOCAL_STATE_DIR}/index-cache.json`);
   let prevCache: Record<string, IndexCacheEntry | string> = {};
   if (!full && fs.existsSync(cachePath)) {
     try {
@@ -2264,8 +2265,8 @@ async function cmdIndex(flags: Record<string, string | boolean>): Promise<void> 
   let lastWrite = 0;
   const writeCache = (force: boolean) => {
     if (!force && Date.now() - lastWrite < 5000) return;
-    fs.mkdirSync(cacheDir, { recursive: true });
-    const tmp = `${cachePath}.${process.pid}.tmp`;
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+    const tmp = localStateFile(cwd, `${LOCAL_STATE_DIR}/index-cache.json.${process.pid}.tmp`);
     fs.writeFileSync(tmp, JSON.stringify(progress) + "\n", "utf8");
     fs.renameSync(tmp, cachePath);
     lastWrite = Date.now();
@@ -2658,13 +2659,12 @@ function estimateRowsWritten(nodes: number, edges: number): number {
 
 /** `index` as the session-start hook runs it: nobody watches, so the outcome is left for the next session. */
 async function runAutoIndex(run: () => Promise<void>): Promise<void> {
-  const dir = path.join(process.cwd(), ".agent-brain-local");
   const done = (value: { ok: boolean; error?: string }) => {
     try {
-      fs.writeFileSync(path.join(dir, "auto-index.json"), JSON.stringify({ ...value, at: new Date().toISOString() }));
-      fs.rmSync(path.join(dir, "auto-index.lock"), { force: true });
+      fs.writeFileSync(localStateFile(process.cwd(), `${LOCAL_STATE_DIR}/auto-index.json`), JSON.stringify({ ...value, at: new Date().toISOString() }));
+      fs.rmSync(localStateFile(process.cwd(), `${LOCAL_STATE_DIR}/auto-index.lock`), { force: true });
     } catch {
-      // the folder is gone: nothing to leave
+      // the folder is gone, or leads somewhere else: nothing to leave
     }
   };
   try {

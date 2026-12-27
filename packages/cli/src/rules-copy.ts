@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { AGENT_BRAIN_RULE_END, AGENT_BRAIN_RULE_START, say } from "@agent-brain/shared";
 import { collectMarkdownFiles } from "./claude-config.js";
-import { LOCAL_STATE_DIR } from "./git.js";
+import { LOCAL_STATE_DIR, localStateFile, splitNul, tryRunGit } from "./git.js";
 import { type Fact, facts, flat, loose, stands } from "./rule-facts.js";
 import { type RulesCheck, bare, inside, isFile, isWithin, num, readText, repoFiles, shortPath, totalChars, totalLines } from "./rules.js";
 
@@ -42,6 +42,7 @@ const ownFiles = (c: RulesCheck): Array<{ file: string; root: string }> =>
   c.own.flatMap(({ path: file, root }) => [...new Set([file, ...(path.basename(file) === "MEMORY.md" ? collectMarkdownFiles(path.dirname(file)) : [])])].map((f) => ({ file: f, root })));
 
 export function saveRules(cwd: string, c: RulesCheck, now = new Date()): { at: string; files: number } {
+  const ignore = localStateFile(cwd, `${LOCAL_STATE_DIR}/.gitignore`);
   const name = `${LOCAL_STATE_DIR}/rules-${now.toISOString().slice(0, 19).replaceAll(":", "-")}`;
   let at = name;
   for (let n = 2; fs.existsSync(path.join(cwd, at)); n += 1) at = `${name}-${n}`;
@@ -53,7 +54,7 @@ export function saveRules(cwd: string, c: RulesCheck, now = new Date()): { at: s
   ];
   // The folder hides itself before the first line of a private note is in it, whatever the project ignores.
   fs.mkdirSync(path.join(cwd, at), { recursive: true });
-  fs.writeFileSync(path.join(cwd, LOCAL_STATE_DIR, ".gitignore"), "*\n");
+  fs.writeFileSync(ignore, "*\n");
   for (const f of files) {
     const to = path.join(cwd, at, f.copy);
     fs.mkdirSync(path.dirname(to), { recursive: true });
@@ -62,6 +63,20 @@ export function saveRules(cwd: string, c: RulesCheck, now = new Date()): { at: s
   const copy: Copy = { at: now.toISOString(), lines: totalLines(c), chars: totalChars(c), files };
   fs.writeFileSync(path.join(cwd, at, "copy.json"), JSON.stringify(copy, null, 2));
   return { at, files: files.length };
+}
+
+/** The list `saveRules` left. Whatever else stands there came from somebody else, and is not followed. */
+function readCopy(cwd: string, folder: string): Copy {
+  const file = localStateFile(cwd, `${folder}/copy.json`);
+  let saved: Partial<Copy> | null = null;
+  try {
+    saved = JSON.parse(readText(file)) as Partial<Copy> | null;
+  } catch {
+    // said below
+  }
+  const { at, lines, chars, files } = saved ?? {};
+  if (typeof at === "string" && typeof lines === "number" && typeof chars === "number" && Array.isArray(files) && files.every((f) => typeof f?.from === "string" && typeof f.copy === "string")) return { at, lines, chars, files };
+  throw new Error(say(`${folder} klasöründeki kopya 'trunkmates rules --save' ile alınmamış ya da bozulmuş; silip yeniden alın.`, `The copy in ${folder} was not made by 'trunkmates rules --save', or is broken; delete it and make a new one.`));
 }
 
 /** What an agent sees of the user's text: our block is not theirs to lose, a comment is not shown. Line numbers stay. */
@@ -153,10 +168,12 @@ function lookFor<F extends Pick<Fact, "forms" | "loose">>(files: Iterable<string
 /** Null when nobody made a copy yet. */
 export function compareRules(cwd: string, c: RulesCheck): RulesDiff | null {
   const dir = path.join(cwd, LOCAL_STATE_DIR);
-  const newest = (fs.existsSync(dir) ? fs.readdirSync(dir) : []).filter((n) => /^rules-\d/.test(n) && isFile(path.join(dir, n, "copy.json"))).sort().at(-1);
+  // Ours are never in git: one that is came with the repository.
+  const tracked = new Set(splitNul(tryRunGit(["ls-files", "-z", "--", LOCAL_STATE_DIR], cwd) ?? "").map((f) => f.split("/")[1]));
+  const newest = (fs.existsSync(dir) ? fs.readdirSync(dir) : []).filter((n) => /^rules-\d/.test(n) && !tracked.has(n) && isFile(path.join(dir, n, "copy.json"))).sort().at(-1);
   if (!newest) return null;
-  const folder = path.join(dir, newest);
-  const saved = JSON.parse(readText(path.join(folder, "copy.json"))) as Copy;
+  const folder = `${LOCAL_STATE_DIR}/${newest}`;
+  const saved = readCopy(cwd, folder);
 
   // Where a rule can stand now: what an agent is led to. A rule of the project does not belong into the notes of one user.
   const claude = path.join(cwd, ".claude");
@@ -182,7 +199,7 @@ export function compareRules(cwd: string, c: RulesCheck): RulesDiff | null {
   const gone = new Map<string, Fact & { at: string; whole: string }>();
   let changed = 0;
   for (const { from, copy } of saved.files) {
-    const old = theirs(readText(path.join(folder, copy)));
+    const old = theirs(readText(localStateFile(cwd, `${folder}/${copy}`)));
     if (texts.get(path.resolve(cwd, from)) === old) continue;
     const lines = old.split("\n");
     for (const line of lines) {
@@ -210,7 +227,7 @@ export function compareRules(cwd: string, c: RulesCheck): RulesDiff | null {
   const list = asked.map((f) => ({ at: f.at, what: f.what, to: leftIn.has(f) ? shown(leftIn.get(f)!) : undefined }));
   return {
     at: saved.at,
-    folder: inside(cwd, folder),
+    folder,
     lines: [saved.lines, totalLines(c)],
     chars: [saved.chars, totalChars(c)],
     moved: [...moved].map(([to, lines]) => ({ to: shown(to), lines })).sort((a, b) => b.lines - a.lines),
