@@ -14,10 +14,9 @@
 
 Trunkmates, aynı depoda çalışan kodlama ajanlarını birbirine bağlar: bilgisayarınızdaki oturumları, buluttakileri ve birlikte çalıştığınız kişilerinkileri. Öğrendiklerini paylaşırlar, ötekilerin neyi değiştirdiğini görürler ve ana dala sırayla inerler. Kendi Cloudflare hesabınızda çalışır, Claude Code'a kancalar ve MCP ile bağlanır.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-tr-dark.svg">
-  <img src="docs/images/how-tr-light.svg" alt="Bilgisayardaki, buluttaki ve başka birinin makinesindeki oturumlar Cloudflare hesabınızdaki tek beyni paylaşır ve ana dala sırayla iner." width="100%">
-</picture>
+<img src="docs/images/film-tr.webp" alt="Bir fil sürüsü ana dal boyunca yürüyor. İki grup aynı dosyayı çekiştirip yırtıyor. Biri taşa takılıp tabela dikiyor, ötekiler taşın üstünden geçiyor. İkisi köprüyü iki uçtan kurup ortada buluşuyor. Biri uyuyakalıyor, yükünü öteki taşıyor. Bariyerden sırayla geçip birer commit bırakıyorlar." width="100%">
+
+<p align="center"><sub>48 saniye. Sesli hâli: <a href="https://github.com/ustaz34/trunkmates/releases/download/v0.6.0/trunkmates-tr.mp4">Türkçe</a>, <a href="https://github.com/ustaz34/trunkmates/releases/download/v0.6.0/trunkmates-en.mp4">İngilizce</a> (ikisi de 12 MB).</sub></p>
 
 ## Ne yapar
 
@@ -86,6 +85,11 @@ Gerisi ajana kalır. Trunkmates kendini Claude Code'a yarım sayfayla tanıtır:
 
 ## Parçalar
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-tr-dark.svg">
+  <img src="docs/images/how-tr-light.svg" alt="Bilgisayardaki, buluttaki ve başka birinin makinesindeki oturumlar Cloudflare hesabınızdaki tek beyni paylaşır ve ana dala sırayla iner." width="100%">
+</picture>
+
 **Ortak hafıza.** Kararlar, tuzaklar ve çözümler; anlamına ve kelimesine göre aranır. Kayıt, anlattığı dosyalara bağlıdır; o dosyalar değişince gözden geçirilmek üzere işaretlenir. Aynı metin iki kez kaydedilmez, yeni kayıt yerine geçtiği eskisini emekliye ayırır.
 
 **Sözleşmeler.** Bir API'nin, fonksiyonun ya da tablonun biçimi, kod daha yokken kararlaştırılır. Sözleşmenin sahibi, sürümleri ve izleyenleri vardır. Dosyalarını yazarsanız hepsi inince kendiliğinden kapanır; ona bağlı iş ondan sonra iner. `trunkmates publish-skeleton` yalnız tipleri ana dala koyar, ötekiler hemen onlara göre derleyebilir.
@@ -97,6 +101,8 @@ Gerisi ajana kalır. Trunkmates kendini Claude Code'a yarım sayfayla tanıtır:
 **İş kaybolmaz.** Her turun sonunda, uzak depoda henüz olmayan kod beyninize kaydedilir. Görev; hedefini, son adımlarını ve konuşmanın özetini saklar. Limit dolunca ya da bilgisayar kapanınca başka bir oturum `resume_task` ile sürdürür. Oturumun asıl işi her sıkıştırmadan sonra geri gelir.
 
 **Bir bilgisayar, çok oturum.** Aynı makinedeki bütün oturumların testleri, tip denetimleri ve derlemeleri sıraya girer; on ajan bilgisayarı kilitlemez.
+
+**Ajan kuralları.** `CLAUDE.md`'de yazanı her oturum açılırken okur; bu yüzden kısa ve doğru olmalıdır. Hiç kuralı olmayan proje, `init`'in yazdığı birkaç satırla başlar: kendi komutları, neyin önce size sorulacağı, işin sonunda ne söyleneceği. Sizindir, istediğiniz gibi değiştirin. Kuralı olan proje kurallarını korur. Kurallar `AGENTS.md`'deyse `init` bloğunu oraya ekler ve `CLAUDE.md` oluşturmaz; çünkü bir `CLAUDE.md` varken Claude Code hiçbir `AGENTS.md`'yi okumaz. Bir dosya 200 satırı aşınca, artık olmayan dosyaları anınca ya da aynı şeyi iki kez söyleyince `init` ve `doctor` bunu söyler, `trunkmates rules` yerini gösterir. Onları kendiliğinden hiç değiştirmez: neyi tutup neyi atacağını ajan size gösterir ve evet demenizi bekler.
 
 **Mesajlar.** Tek bir oturuma ya da görev kimdeyse ona yazılır. Mesaj görevle birlikte el değiştirir, ancak gerçekten gösterilince okundu sayılır ve boştaki oturumu uyandırır.
 
@@ -144,10 +150,11 @@ trunkmates init
 trunkmates doctor
 ```
 
-`init`'in yazdığı dosyaları (`.agent-brain.json`, `.mcp.json`, `.claude/settings.json`, `.claude/hooks/agent-brain-*.mjs` ve `CLAUDE.md` içindeki blok) commit'leyip ana dala itin. Yeni worktree'ler, bulut oturumları ve ekip arkadaşları kurulumu oradan alır. Dosyalarda anahtar yoktur.
+`init`'in yazdığı dosyaları (`.agent-brain.json`, `.mcp.json`, `.claude/settings.json`, `.claude/hooks/agent-brain-*.mjs` ve `CLAUDE.md` ya da `AGENTS.md`) commit'leyip ana dala itin. Yeni worktree'ler, bulut oturumları ve ekip arkadaşları kurulumu oradan alır. Dosyalarda anahtar yoktur.
 
 * Depoda `origin` adlı bir uzak depo olmalı ve hesabınız ana dala itebilmelidir.
 * `init` şunların test komutunu bulur: `package.json` betikleri, pytest, Django, Go, Rust, Maven, Gradle, .NET, Ruby, PHP, Elixir, Swift, Dart, Deno ve Makefile'ın `test` hedefi. Çok dilli depoda her dil, kendi testi olan her parça ayrı şerit olur. Bulamazsa `.agent-brain.json` içinde `lanes[].testCommand` yazılana kadar iniş durur.
+* Projede ajanlar için henüz kural yoksa `init`, komutlarını ve neyin önce size sorulacağını yazan kısa bir `CLAUDE.md` başlatır (`--no-starter` bunu atlar). Var olana yalnız kendi bloğunu ekler.
 * `init` beyne bağlanamazsa nedenini söyler. Adres yanlışsa: `trunkmates init --url https://<adres>`. Anahtar yanlışsa: `trunkmates setup --url <adres> --api-key <BRAIN_API_KEY>`.
 
 ## Günlük kullanım
@@ -162,6 +169,7 @@ trunkmates handoff isim          # işi başka bir oturuma bırak
 trunkmates resume isim           # iş ne, sıradaki adım ne, kodu nasıl alınır
 trunkmates recover isim          # hiç itilmemiş kodun yedeğini aç
 trunkmates report                # hangi uyarı gösterildi, hangi araç kullanıldı
+trunkmates rules                 # ajanların her açılışta okuduğu: kaç satır, ne artık yok, ne iki kez yazılmış
 ```
 
 Ajanlar aynı şeylere 34 MCP aracıyla ulaşır: `memory_search`, `publish_contract`, `ask_agent`, `save_handoff`, `resume_task` ve ötekiler.

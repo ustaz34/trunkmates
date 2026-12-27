@@ -73,13 +73,65 @@ export function scriptCommand(pm: PackageManager, script: string, subdir = ""): 
   }
 }
 
+interface TsConfig {
+  files?: unknown[];
+  include?: unknown[];
+  extends?: unknown;
+  references?: Array<{ path?: unknown }>;
+  compilerOptions?: { outDir?: unknown; outFile?: unknown };
+}
+
+const isFolder = (p: string) => fs.statSync(p, { throwIfNoEntry: false })?.isDirectory() ?? false;
+
+/** tsconfig.json is JSON with comments and commas at the end. */
+function readTsConfig(file: string): TsConfig | null {
+  try {
+    const text = fs.readFileSync(isFolder(file) ? path.join(file, "tsconfig.json") : file, "utf8").replace(/^\uFEFF/, "");
+    const plain = text.replace(/("(?:[^"\\]|\\.)*")|\/\*[^]*?\*\/|\/\/[^\n]*/g, (_, string?: string) => string ?? "");
+    return JSON.parse(plain.replace(/("(?:[^"\\]|\\.)*")|,(?=\s*[}\]])/g, (_, string?: string) => string ?? "")) as TsConfig;
+  } catch {
+    return null; // not there, or not ours to judge: tsc itself says what is wrong with it
+  }
+}
+
+/** Whether a build of this configuration writes to a folder of its own, and not next to the sources. */
+function hasOutDir(file: string, hops = 5): boolean {
+  const c = readTsConfig(file);
+  if (c?.compilerOptions?.outDir || c?.compilerOptions?.outFile) return true;
+  const dir = isFolder(file) ? file : path.dirname(file);
+  return hops > 0 && [c?.extends].flat().some((base) =>
+    typeof base === "string" && base.startsWith(".") && [base, `${base}.json`].some((b) => hasOutDir(path.join(dir, b), hops - 1)));
+}
+
+/**
+ * Type check without a script. A tsconfig.json with `"files": []` (what Vite creates) only points to
+ * others: plain `tsc` looks at no file there and is always green. null: no command that we can be sure of.
+ */
+function tscCommand(cwd: string): string | null {
+  const pkg = readPackageJson(cwd);
+  const deps = { ...(pkg?.dependencies as object | undefined), ...(pkg?.devDependencies as object | undefined) };
+  // tsc does not know what a .vue file is.
+  if ("vue" in deps && !("vue-tsc" in deps)) return null;
+  const tsc = `npx --no-install ${"vue-tsc" in deps ? "vue-tsc" : "tsc"}`;
+  const root = readTsConfig(path.join(cwd, "tsconfig.json"));
+  const parts = (c: TsConfig | null) => (Array.isArray(c?.references) ? c.references : []).map((r) => String(r?.path ?? "").replace(/^\.\//, ""));
+  const named = parts(root);
+  const looksAtNothing = !root?.files?.length && (root?.include ? root.include.length === 0 : root?.files !== undefined);
+  if (!looksAtNothing || named.length === 0) return `${tsc} --noEmit`;
+  if (named.some((p) => !p || UNQUOTABLE.test(p))) return null;
+  // A part that needs another one is checked against what that one builds, so they have to be built in order.
+  const files = named.map((p) => path.join(cwd, p));
+  if (files.some((f) => parts(readTsConfig(f)).length > 0)) return files.every((f) => hasOutDir(f)) ? `${tsc} --build` : null;
+  return named.map((p) => `${tsc} --noEmit -p ${quoteDir(p)}`).join(" && ");
+}
+
 /** Typecheck command for the repo root: a real package.json script if one exists, else local tsc. */
 /** null: nothing in this project says how to check types. */
 export function detectTypecheckCommand(cwd: string): string | null {
   const pm = detectPackageManager(cwd);
   const script = pickScript(readScripts(cwd), TYPECHECK_SCRIPT_NAMES);
   if (script) return scriptCommand(pm, script);
-  return fs.existsSync(path.join(cwd, "tsconfig.json")) ? "npx --no-install tsc --noEmit" : null;
+  return fs.existsSync(path.join(cwd, "tsconfig.json")) ? tscCommand(cwd) : null;
 }
 
 export function slugifyProjectId(raw: string): string {
@@ -120,7 +172,7 @@ export const DENO_CHECK_SCRIPT_NAMES = [
 ];
 
 /** `npm init` writes a placeholder test script that always fails; it is not a real test. */
-function hasRealTestScript(scripts: Record<string, string>): boolean {
+export function hasRealTestScript(scripts: Record<string, string>): boolean {
   return typeof scripts.test === "string" && !/no test specified/i.test(scripts.test);
 }
 
@@ -181,7 +233,7 @@ function packageTestCommand(root: string, rel: string, rootPm: PackageManager): 
 
 const DOC_DIRS = ["docs", "doc", "wiki"];
 /** Folders that hold somebody else's code, build output or material for tests: not parts of the project. */
-const NOT_PARTS = /^([._].*|node_modules|vendor|third_party|archived?|dist|build|out|target|venv|env|testdata|fixtures?|examples?|samples?|templates?)$/i;
+export const NOT_PARTS = /^([._].*|node_modules|vendor|third_party|archived?|dist|build|out|target|venv|env|testdata|fixtures?|examples?|samples?|templates?)$/i;
 
 /**
  * Lightweight project scanner that detects common monorepo & single-repo layouts
@@ -215,7 +267,7 @@ export function detectProjectLanes(cwd: string = process.cwd()): LaneConfig[] {
   const rootTest =
     jsTest ??
     (rootPkg ? null : otherTest) ??
-    (exists(cwd, "tsconfig.json") && "typescript" in deps ? "npx --no-install tsc --noEmit" : null) ??
+    (exists(cwd, "tsconfig.json") && "typescript" in deps ? tscCommand(cwd) : null) ??
     otherTest ??
     NO_TEST_COMMAND;
   const usedDirs = new Set<string>();

@@ -11,9 +11,10 @@ export const ORTAK_BAYRAKLAR = ["session", "help", "url", "api-key"] as const;
 
 export const KOMUT_BAYRAKLARI: Readonly<Record<string, readonly string[]>> = {
   setup: ["yes", "y", "deploy", "url", "api-key", "routine-url", "routine-token", "no-persist-key"],
-  init: ["yes", "y", "skip-migrate", "project", "branch", "url", "redetect-lanes", "redetect-flows", "open-http-hooks", "api-key", "routine-url", "remove", "lang"],
+  init: ["yes", "y", "skip-migrate", "project", "branch", "url", "redetect-lanes", "redetect-flows", "open-http-hooks", "api-key", "routine-url", "remove", "lang", "no-starter"],
   trust: [],
   doctor: ["api-key", "url"],
+  rules: [],
   worktree: ["base"],
   status: ["scope"],
   report: ["days", "json"],
@@ -38,7 +39,7 @@ export const KOMUT_BAYRAKLARI: Readonly<Record<string, readonly string[]>> = {
 
 /** Flags without a value: the word after one is an argument of its own (`publish-skeleton --skip-typecheck id a.ts`). */
 const NO_VALUE = new Set([
-  "yes", "y", "help", "json", "version", "deploy", "no-persist-key", "skip-migrate", "redetect-lanes", "redetect-flows", "open-http-hooks", "remove",
+  "yes", "y", "help", "json", "version", "deploy", "no-persist-key", "skip-migrate", "redetect-lanes", "redetect-flows", "open-http-hooks", "remove", "no-starter",
   "no-commit", "no-push", "clear-patch", "takeover", "allow-secrets", "apply-patch", "dry-run", "fresh-baseline", "all-tests", "accept-test-change", "full", "since-brain", "skip-typecheck"
 ]);
 /** `--from-beyin` alone means the default folder. */

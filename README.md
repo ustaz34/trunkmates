@@ -14,10 +14,9 @@
 
 Trunkmates connects the coding agents that work on one repository: the sessions on your laptop, the ones in the cloud, and the ones of the people you work with. They share what they learn, see what the others are changing, and land on the main branch one at a time. It runs on your own Cloudflare account and connects to Claude Code through hooks and MCP.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-dark.svg">
-  <img src="docs/images/how-light.svg" alt="Sessions on a laptop, in the cloud and on a colleague's machine share one brain on your Cloudflare account and land on main one at a time." width="100%">
-</picture>
+<img src="docs/images/film-en.webp" alt="A herd of elephants walks along the trunk. Two groups tear one file apart. One trips over a stone and puts up a sign, and the others step over it. Two build a bridge from both ends and meet in the middle. One falls asleep and another carries its box on. They pass a barrier one at a time and each leaves a commit." width="100%">
+
+<p align="center"><sub>48 seconds. With sound: <a href="https://github.com/ustaz34/trunkmates/releases/download/v0.6.0/trunkmates-en.mp4">English</a>, <a href="https://github.com/ustaz34/trunkmates/releases/download/v0.6.0/trunkmates-tr.mp4">Türkçe</a> (12 MB each).</sub></p>
 
 ## What it does
 
@@ -86,6 +85,11 @@ The rest is up to the agent. Trunkmates introduces itself to Claude Code in half
 
 ## The parts
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-dark.svg">
+  <img src="docs/images/how-light.svg" alt="Sessions on a laptop, in the cloud and on a colleague's machine share one brain on your Cloudflare account and land on main one at a time." width="100%">
+</picture>
+
 **Shared memory.** Decisions, pitfalls and fixes, searched by meaning and by word. A record belongs to the files it is about; when those change, it is marked for review. The same text is not stored twice, and a newer record retires the one it replaces.
 
 **Contracts.** The shape of an API, a function or a table, agreed on before the code exists. A contract has an owner, versions and followers. Name its files, and it closes when they have all landed; a job that depends on it lands after it. `trunkmates publish-skeleton` puts only the types on the main branch, so that others can compile against them right away.
@@ -97,6 +101,8 @@ The rest is up to the agent. Trunkmates introduces itself to Claude Code in half
 **Nothing is lost.** At the end of each turn, code that is not on the remote yet is saved to your brain. The task keeps its goal, its last steps and the summary of the conversation. When a limit hits or a laptop closes, another session runs `resume_task` and goes on. Your main goal comes back after every compaction.
 
 **One computer, many sessions.** Test runs, type checks and builds of all sessions on a machine take turns, so that ten agents do not bring it to a halt.
+
+**Rules for agents.** What `CLAUDE.md` says is read by every session at its start, so it has to be short and true. A project that has none starts with a few lines that `init` writes: its own commands, what to ask you first, how to report back. They are yours to change. A project that has rules keeps them. If they are in `AGENTS.md`, `init` adds its block there and creates no `CLAUDE.md`, because Claude Code reads no `AGENTS.md` at all once there is one. When a file grows past 200 lines, names files that are gone or says the same thing twice, `init` and `doctor` say so, and `trunkmates rules` shows where. It never rewrites them: an agent shows you what it would keep and drop, and waits for your yes.
 
 **Messages.** To one session or to whoever has the task. A message moves on with the task, counts as read only when it was really shown, and wakes a session that is idle.
 
@@ -144,10 +150,11 @@ trunkmates init
 trunkmates doctor
 ```
 
-Commit the files `init` writes (`.agent-brain.json`, `.mcp.json`, `.claude/settings.json`, `.claude/hooks/agent-brain-*.mjs` and a block in `CLAUDE.md`) and push them to the default branch. New worktrees, cloud sessions and teammates get the setup from there. The files hold no key.
+Commit the files `init` writes (`.agent-brain.json`, `.mcp.json`, `.claude/settings.json`, `.claude/hooks/agent-brain-*.mjs` and `CLAUDE.md` or `AGENTS.md`) and push them to the default branch. New worktrees, cloud sessions and teammates get the setup from there. The files hold no key.
 
 * The repository needs a remote named `origin`, and your account must be allowed to push to its default branch.
 * `init` finds the test commands of `package.json` scripts, pytest, Django, Go, Rust, Maven, Gradle, .NET, Ruby, PHP, Elixir, Swift, Dart, Deno, and the `test` target of a Makefile. Every language of a mixed repository, and every part with tests of its own, gets a lane. If it finds none, landing stops until you set `lanes[].testCommand` in `.agent-brain.json`.
+* If the project has no rules for agents yet, `init` starts a short `CLAUDE.md` with its commands and what to ask you first (`--no-starter` leaves that out). To one that exists it only adds a block of its own.
 * If `init` cannot reach the brain, it says why. Wrong address: `trunkmates init --url https://<address>`. Wrong key: `trunkmates setup --url <address> --api-key <BRAIN_API_KEY>`.
 
 ## Daily use
@@ -162,6 +169,7 @@ trunkmates handoff my-task       # leave the task for another session
 trunkmates resume my-task        # what it is, what comes next, how to get its code
 trunkmates recover my-task       # open the backup of code that was never pushed
 trunkmates report                # which warnings were shown, which tools were used
+trunkmates rules                 # what agents read at every start: how long, what is gone, what is there twice
 ```
 
 Agents reach the same things through 34 MCP tools, such as `memory_search`, `publish_contract`, `ask_agent`, `save_handoff` and `resume_task`.

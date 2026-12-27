@@ -71,6 +71,7 @@ import {
 } from "./beyin-import.js";
 import { packRecords } from "./affected.js";
 import { formatUsage } from "./usage-report.js";
+import { blockFiles, checkRules, hasNoRules, isUntouchedStarter, rulesReport, rulesSummary, starterRules } from "./rules.js";
 import { recoverWork, runWorkBackup } from "./work-backup.js";
 import { startCheckWatch } from "./release-checks.js";
 import { laneRun, worktreeSteps } from "./project-guards.js";
@@ -574,6 +575,15 @@ async function cmdInit(flags: Record<string, string | boolean>): Promise<void> {
   };
   const mergedSettings = mergeClaudeSettings(existingSettings, claudeSettings, { openHttpHooks: Boolean(flags["open-http-hooks"]) });
 
+  const rules = checkRules(cwd);
+  const tidy = rulesSummary(rules);
+  let starter = hasNoRules(cwd) && !flags["no-starter"];
+  const named = config.memoryPolicy.managedRuleFiles.map((f) => path.posix.normalize(f.replaceAll("\\", "/")));
+  let { files: ruleFiles, leaves } = blockFiles(cwd, named, rules.files);
+  // The new place leads out of the repository (a link): the block stays where it is.
+  if (!ruleFiles.some((f) => insideRepo(cwd, f)) && named.some((f) => fs.existsSync(path.join(cwd, f)))) [ruleFiles, leaves] = [named, []];
+  config.memoryPolicy = { ...config.memoryPolicy, managedRuleFiles: ruleFiles };
+
   fs.writeFileSync(agentBrainPath, JSON.stringify(config, null, 2) + "\n", "utf8");
   fs.writeFileSync(mcpPath, JSON.stringify(mergedMcp, null, 2) + "\n", "utf8");
   const hookScriptPath = path.join(cwd, HOOK_SCRIPT_REL_PATH);
@@ -588,7 +598,8 @@ async function cmdInit(flags: Record<string, string | boolean>): Promise<void> {
   );
 
   // Idempotently create/update managed rule files (e.g. CLAUDE.md) without touching user content
-  const updatedRuleFiles: string[] = [];
+  const updatedRuleFiles: Array<{ path: string; starter: boolean }> = [];
+  const ruleBody = language === "tr" ? DEFAULT_AGENT_BRAIN_RULES_BODY : AGENT_BRAIN_RULES_BODY_EN;
   for (const relRuleFile of config.memoryPolicy.managedRuleFiles) {
     const targetPath = insideRepo(cwd, relRuleFile);
     if (!targetPath) {
@@ -600,12 +611,14 @@ async function cmdInit(flags: Record<string, string | boolean>): Promise<void> {
     }
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
     const existing = fs.existsSync(targetPath)
-      ? fs.readFileSync(targetPath, "utf8").replace(/^\uFEFF/, "")
+      ? fs.readFileSync(targetPath, "utf8")
       : "";
-    const nextContent = upsertManagedRuleBlock(existing, language === "tr" ? DEFAULT_AGENT_BRAIN_RULES_BODY : AGENT_BRAIN_RULES_BODY_EN);
-    fs.writeFileSync(targetPath, nextContent, "utf8");
-    updatedRuleFiles.push(targetPath);
+    fs.writeFileSync(targetPath, upsertManagedRuleBlock(starter ? starterRules(cwd, projectId, language) : existing, ruleBody), "utf8");
+    updatedRuleFiles.push({ path: targetPath, starter });
+    starter = false;
   }
+  // The block stands in its new place by now.
+  const left = leaves.filter((f) => takeOutBlock(cwd, f, projectId));
 
   // .agent-brain-local/ (index önbelleği, credentials.json) asla commit'lenmesin; land'i kirletmesin.
   const gitignoreRes = ensureLocalStateGitignored(cwd);
@@ -623,10 +636,25 @@ async function cmdInit(flags: Record<string, string | boolean>): Promise<void> {
     `  - ${path.join(cwd, WAKE_SCRIPT_REL_PATH)} (wakes an idle session when a message arrives; AGENT_BRAIN_WAKE=0 turns it off)`
   ));
   for (const rf of updatedRuleFiles) {
-    console.log(say(`  - ${rf} (yönetilen Trunkmates kural bloğu)`, `  - ${rf} (the rule block Trunkmates manages)`));
+    console.log(rf.starter
+      ? say(`  - ${rf.path} (kısa bir başlangıç: bu projenin komutları, neyin önce sorulacağı; senindir, istediğin gibi değiştir)`, `  - ${rf.path} (a short start: the commands of this project, what to ask first; it is yours, change it as you like)`)
+      : say(`  - ${rf.path} (yönetilen Trunkmates kural bloğu)`, `  - ${rf.path} (the rule block Trunkmates manages)`));
   }
+  for (const f of left) console.log(fs.existsSync(path.join(cwd, f))
+    ? say(
+      `  - ${path.join(cwd, f)}: Trunkmates bloğu buradan ${ruleFiles[0]} dosyasına taşındı; Claude Code, yanında bir CLAUDE.md varken bu dosyayı okumaz.`,
+      `  - ${path.join(cwd, f)}: the block of Trunkmates moved from here to ${ruleFiles[0]}; next to a CLAUDE.md, Claude Code does not read this file.`
+    )
+    : say(
+      `  - ${path.join(cwd, f)} kaldırıldı: içinde size ait bir yazı yoktu. Claude Code, en üstte bir CLAUDE.md varken hiçbir AGENTS.md'yi okumaz. Blok artık şurada: ${ruleFiles[0]}`,
+      `  - ${path.join(cwd, f)} is gone: it held no text of yours. With a CLAUDE.md at the top, Claude Code reads no AGENTS.md. The block is in ${ruleFiles[0]} now.`
+    ));
+  if (tidy && left.length === 0) console.log(say(
+    `[trunkmates] Bu projenin ajan kuralları: ${tidy}. Neyin nerede olduğunu ve nasıl toparlanacağını 'trunkmates rules' söyler; kendiliğinden bir şey değiştirmez.`,
+    `[trunkmates] The rules for agents in this project: ${tidy}. 'trunkmates rules' says where, and how to tidy up; it changes nothing by itself.`
+  ));
 
-  const notShared = unsharedSetup(cwd, config.defaultBranch);
+  const notShared = unsharedSetup(cwd, config.defaultBranch, ruleFiles);
   if (notShared.length > 0) {
     console.log(
       say(
@@ -753,8 +781,11 @@ async function cmdInit(flags: Record<string, string | boolean>): Promise<void> {
   }
 }
 
-/** Setup files a fresh clone or worktree of this repository would not have. */
-function unsharedSetup(cwd: string, defaultBranch: string): string[] {
+/**
+ * Setup files a fresh clone or worktree of this repository would not have. Of a rule file only our block
+ * counts: what the user has not committed of their own text, or keeps out of git, is their business.
+ */
+function unsharedSetup(cwd: string, defaultBranch: string, ruleFiles: string[] = []): string[] {
   if (!tryRunGit(["rev-parse", "--git-dir"], cwd)) return [];
   const all = [".agent-brain.json", ".mcp.json", ".claude/settings.json", HOOK_SCRIPT_REL_PATH, WAKE_SCRIPT_REL_PATH];
   const files = all.filter((f) => fs.existsSync(path.join(cwd, f)));
@@ -765,13 +796,17 @@ function unsharedSetup(cwd: string, defaultBranch: string): string[] {
   if (files.length === 0) return missing;
   const ignored = new Set(splitNul(tryRunGit(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ...files], cwd) ?? ""));
   const open = new Set(splitNul(tryRunGit(["ls-files", "-z", "--others", "--modified", "--exclude-standard", "--", ...files], cwd) ?? ""));
+  const notCommitted = (f: string) => say(`${f}: commit'lenmemiş`, `${f}: not committed`);
   const here = missing.concat(files.flatMap((f) => (ignored.has(f) ? [say(
     `${f}: .gitignore yüzünden depoya girmiyor; ${ignoreFix(cwd, f)}`,
     `${f}: .gitignore keeps it out of the repository; ${ignoreFix(cwd, f)}`
-  )] : open.has(f) ? [say(
-    `${f}: commit'lenmemiş`,
-    `${f}: not committed`
-  )] : [])));
+  )] : open.has(f) ? [notCommitted(f)] : [])));
+  for (const f of ruleFiles) {
+    const file = insideRepo(cwd, f);
+    if (!file || !fs.existsSync(file) || !fs.readFileSync(file, "utf8").includes(AGENT_BRAIN_RULE_START)) continue;
+    if (tryRunGit(["show", `HEAD:./${f}`], cwd)?.includes(AGENT_BRAIN_RULE_START)) continue;
+    if (tryRunGit(["check-ignore", "-q", f], cwd) === null) here.push(notCommitted(f));
+  }
   if (here.length > 0) return here;
   const main = `origin/${defaultBranch}`;
   const there = (f: string) => tryRunGit(["cat-file", "-e", `${main}:./${f}`], cwd) !== null;
@@ -809,7 +844,19 @@ function projectLang(cwd: string, config: Record<string, unknown> | null, flag: 
   return userLang();
 }
 
-/** `init --remove`: takes out what init put in, and nothing the user wrote. The brain itself stays. */
+/** Takes our block out of a rule file, and the file with it when nobody else wrote in it. False: there was nothing to do. */
+function takeOutBlock(cwd: string, rel: string, projectId: string): boolean {
+  const file = insideRepo(cwd, rel);
+  if (!file || !fs.existsSync(file)) return false;
+  const text = fs.readFileSync(file, "utf8");
+  const next = removeManagedRuleBlock(text);
+  if (next === text && text.trim()) return false;
+  const isLink = fs.lstatSync(file).isSymbolicLink();
+  if (isLink || (next.trim() && !isUntouchedStarter(cwd, projectId, next))) fs.writeFileSync(file, next, "utf8");
+  else fs.rmSync(file);
+  return true;
+}
+
 /** The file a repo-relative path names, or null when it (or a link on the way) leads out of the repository. */
 function insideRepo(cwd: string, rel: string): string | null {
   const file = path.resolve(cwd, rel);
@@ -835,6 +882,7 @@ function assertSetupInside(cwd: string): void {
   ));
 }
 
+/** `init --remove`: takes out what init put in, and nothing the user wrote. The brain itself stays. */
 function removeSetup(cwd: string): void {
   assertSetupInside(cwd);
   const done: string[] = [];
@@ -860,16 +908,7 @@ function removeSetup(cwd: string): void {
     const next = removeMcpJson(mcp);
     if (JSON.stringify(next) !== JSON.stringify(mcp)) save(mcpPath, next);
   }
-  for (const rel of ruleFiles) {
-    const file = insideRepo(cwd, rel);
-    if (!file || !fs.existsSync(file)) continue;
-    const text = fs.readFileSync(file, "utf8");
-    const next = removeManagedRuleBlock(text);
-    if (next === text) continue;
-    if (next.trim()) fs.writeFileSync(file, next, "utf8");
-    else fs.rmSync(file);
-    done.push(rel);
-  }
+  done.push(...ruleFiles.filter((rel) => takeOutBlock(cwd, rel, String(config?.projectId ?? ""))));
   for (const rel of [HOOK_SCRIPT_REL_PATH, WAKE_SCRIPT_REL_PATH, ".agent-brain.json"]) {
     const file = path.join(cwd, rel);
     if (!fs.existsSync(file)) continue;
@@ -903,8 +942,10 @@ async function cmdWorktree(
     throw new Error(say("Kullanım: trunkmates worktree <task-id> [--base main]", "Usage: trunkmates worktree <task-id> [--base main]"));
   }
   let baseBranch = typeof flags.base === "string" ? flags.base : detectDefaultBranch();
+  let ruleFiles: string[] = [];
   try {
     const cfg = loadProjectConfig();
+    ruleFiles = cfg.memoryPolicy.managedRuleFiles;
     if (typeof flags.base !== "string") baseBranch = cfg.defaultBranch;
   } catch {
     // Allow running worktree even before init
@@ -916,7 +957,7 @@ async function cmdWorktree(
   console.log(`  ${say("Dizin    ", "Folder   ")}: ${worktreePath}`);
   for (const step of worktreeSteps(worktreePath)) console.log(say(`  Önce     : ${step}`, `  First    : ${step}`));
   if (fs.existsSync(path.join(process.cwd(), ".agent-brain.json"))) {
-    for (const n of unsharedSetup(process.cwd(), baseBranch)) console.log(say(`  Dikkat   : Trunkmates kurulumu: ${n}`, `  Note     : Trunkmates setup: ${n}`));
+    for (const n of unsharedSetup(process.cwd(), baseBranch, ruleFiles)) console.log(say(`  Dikkat   : Trunkmates kurulumu: ${n}`, `  Note     : Trunkmates setup: ${n}`));
   }
 }
 
@@ -2784,7 +2825,7 @@ async function cmdDoctor(flags: Record<string, string | boolean>): Promise<void>
     const branchProblem = gitBin ? (remoteProblem(cwd) ?? defaultBranchProblem(projectConfig.defaultBranch, cwd)) : null;
     if (branchProblem) fail(say("Ana dal", "Main branch"), branchProblem);
     else pass(say("Ana dal", "Main branch"), projectConfig.defaultBranch);
-    const notShared = unsharedSetup(cwd, projectConfig.defaultBranch);
+    const notShared = unsharedSetup(cwd, projectConfig.defaultBranch, projectConfig.memoryPolicy.managedRuleFiles);
     if (notShared.length > 0) warn(say("Kurulum dosyaları", "Setup files"), notShared.join("; "));
     const needsDeno = projectConfig.lanes.some((l) => l.paths.some((p) => p.startsWith("supabase/functions")));
     if (needsDeno) {
@@ -2818,6 +2859,10 @@ async function cmdDoctor(flags: Record<string, string | boolean>): Promise<void>
         )
       );
     }
+    const rules = checkRules(cwd);
+    const tidy = rulesSummary(rules);
+    if (tidy) warn(say("Ajan kuralları", "Rules for agents"), say(`${tidy}; ayrıntısı: trunkmates rules`, `${tidy}; details: trunkmates rules`));
+    else if (rules.files.length > 0) pass(say("Ajan kuralları", "Rules for agents"), rules.files.map((f) => `${f.path} (${f.lines})`).join(", "));
     if (laneWarnings.length === 0) {
       pass(say("Şerit komutları", "Lane commands"), projectConfig.lanes.map((l) => `${l.id}: ${l.testCommand}`).join(" | "));
     } else {
@@ -3012,9 +3057,10 @@ const HELP_TR = `Trunkmates CLI — Çoklu-Ajan Merkezi Beyin ve PR'sız Paralel
 
 Kullanım:
   trunkmates setup [--url <worker-url>] [--api-key <key>] [--routine-url <url>] [--routine-token <token>] [--deploy] [--no-persist-key] [--yes]
-  trunkmates init [--project <id>] [--url <worker-url>] [--routine-url <url>] [--skip-migrate] [--redetect-lanes] [--redetect-flows] [--open-http-hooks] [--branch <dal>] [--lang tr|en] [--yes]
+  trunkmates init [--project <id>] [--url <worker-url>] [--routine-url <url>] [--skip-migrate] [--redetect-lanes] [--redetect-flows] [--open-http-hooks] [--branch <dal>] [--lang tr|en] [--no-starter] [--yes]
   trunkmates init --remove               (kurulumu bu depodan çıkar; senin ayarlarına dokunmaz)
   trunkmates doctor [--url <worker-url>]
+  trunkmates rules                       (ajanların her oturumda okuduğu kurallar: kaç satır, neyi artık yok, ne iki kez yazılmış)
   trunkmates trust <worker-url>          (ikinci bir beynin adresine anahtar gönderilmesine izin ver)
   trunkmates worktree <task-id> [--base <branch>]
   trunkmates status [--scope <path>]
@@ -3051,10 +3097,11 @@ Usage:
   trunkmates setup [--url <worker-url>] [--api-key <key>] [--deploy] [--no-persist-key] [--yes]
                                           once per machine; --deploy also creates your Cloudflare Worker
   trunkmates init [--project <id>] [--branch <branch>] [--url <worker-url>] [--lang tr|en] [--skip-migrate]
-                   [--redetect-lanes] [--redetect-flows] [--open-http-hooks] [--yes]
+                   [--redetect-lanes] [--redetect-flows] [--open-http-hooks] [--no-starter] [--yes]
                                           connect this repository
   trunkmates init --remove               take the setup out of this repository; your own settings stay
   trunkmates doctor [--url <worker-url>] check the setup
+  trunkmates rules                       what agents read at every start: how long, what is gone, what stands there twice
   trunkmates trust <worker-url>          allow the key to be sent to a second brain of yours
   trunkmates worktree <task-id> [--base <branch>]
   trunkmates status [--scope <path>]
@@ -3141,6 +3188,9 @@ async function main(): Promise<void> {
     }
     case "doctor":
       await cmdDoctor(flags);
+      break;
+    case "rules":
+      console.log(rulesReport(checkRules(process.cwd())));
       break;
     case "worktree":
       await cmdWorktree(positionals, flags);

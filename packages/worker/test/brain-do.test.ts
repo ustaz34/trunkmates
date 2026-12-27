@@ -1241,6 +1241,8 @@ describe("Trunkmates Worker & ProjectBrainDO", () => {
       }>();
       expect(peBody.allowed).toBe(true);
       expect(peBody.additionalContext).toContain("memory_save");
+      // What every session reads is worth keeping short; a memory file is not read by every session.
+      expect(peBody.additionalContext!.includes("trunkmates rules")).toBe(targetFile === "CLAUDE.md");
     }
 
     // Disable both flags via config -> neither reminder should be injected

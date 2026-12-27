@@ -95,7 +95,7 @@ trunkmates doctor
 * `package.json` `name` (veya klasör adından) `projectId` üretir,
 * `~/.agent-brain/config.json` içindeki `defaultWorkerUrl`'yi otomatik okur,
 * Repo yapısını tarayarak **Expo/Mobile, Web (Next/Vite), Supabase Edge Functions, Supabase/Prisma Migrations ve Shared** şeritlerini otomatik oluşturur,
-* `.agent-brain.json`, `.mcp.json`, `.claude/settings.json` ve idempotent `CLAUDE.md` kural bloğunu yazar,
+* `.agent-brain.json`, `.mcp.json`, `.claude/settings.json` ve idempotent `CLAUDE.md` kural bloğunu yazar; ajanlar için hiç kuralı olmayan projede üstüne kısa bir başlangıç da koyar (aşağıda "Ajan kuralları"),
 * Yerel Claude hafıza dosyaları bulursa tek soruyla `migrate-memory` önerir ve Claude Code Cloud için tek satırlık **`Allowed Domain`** özetini basar.
 
 `trunkmates doctor` şunları yeşil/sarı/kırmızı kontrol listesi olarak doğrular: `BRAIN_API_KEY`, global config, `git` ve (Supabase fonksiyon şeridi varsa) `deno` PATH'te mi, her şeridin `testCommand` betiği gerçekten var mı (ör. `npm run typecheck` ama `package.json`'da yalnız `check` varsa uyarır), `.agent-brain-local/` `.gitignore`'da mı, canlı `/health`, kimlikli `/radar` ve kimlikli hook yoklaması (`/hooks`), `.claude/settings.json` (`allowedHttpHookUrls`), boştaki oturum uyandırıcısının kurulumu ve Git çalışma alanı durumu.
@@ -103,6 +103,7 @@ trunkmates doctor
 Kurulumla ilgili öteki bayraklar:
 * `trunkmates init --redetect-lanes`: mevcut `.agent-brain.json` varsayılan olarak korunur (elle yazılmış şeritler ezilmez); bu bayrakla şeritler yeniden tespit edilip eklenir.
 * `trunkmates init --lang tr|en`: Trunkmates'in bu projede konuştuğu dil. `.agent-brain.json` içindeki `"language"` alanına yazılır; kancalar, MCP yanıtları, komutlar ve `CLAUDE.md` bloğu ona uyar. Bayrak yoksa sırayla var olan ayar, var olan kural bloğunun dili ve sisteminizin dili kullanılır. `AGENT_BRAIN_LANG=tr|en` yalnız o makinedeki kişi için hepsinin önüne geçer. Dil, ajan anahtarının Worker'da değiştirebildiği tek ayardır. 0.4'ten önce kurulmuş projeler Türkçe kalır.
+* `trunkmates init --no-starter`: yeni `CLAUDE.md`'ye yalnız Trunkmates bloğunu yazar, kısa başlangıcı koymaz.
 * `trunkmates setup --no-persist-key`: anahtarı diske yazmaz (yukarıya bakın).
 * `trunkmates index --chunk-files <n>` ve `trunkmates land --chunk-files <n>`: kod grafı `POST /graph/sync`'e dosya bütünlüğü korunarak parça parça, yeniden denemeli gönderilir (varsayılan parça boyutu CLI'da; büyük ilk taramada yarıda kalan iş `index` yeniden çalıştırılınca kaldığı yerden sürer).
 
@@ -208,8 +209,17 @@ Her proje `.agent-brain.json` içindeki opsiyonel `memoryPolicy` alanı ile orta
 }
 ```
 
-* **Yönetilen `CLAUDE.md` Bloğu:** `trunkmates init` komutu `CLAUDE.md` (veya `managedRuleFiles` içindeki diğer dosyalar) yoksa oluşturur; dosya zaten varsa kullanıcının mevcut içeriğine dokunmadan yalnızca `<!-- agent-brain:start --> ... <!-- agent-brain:end -->` bloğunu ekler veya günceller (şablon: [templates/agent-brain-rules.md](../templates/agent-brain-rules.md)).
-* **Otomatik Hook Hatırlatmaları:** `autoInjectSessionRule: true` iken `SessionStart` her oturuma kısa ortak hafıza protokolünü enjekte eder; `nudgeOnLocalMemoryWrite: true` iken bir ajan `MEMORY.md`, `*/memory/*.md` veya `CLAUDE.md` düzenlediğinde işlem bloklanmadan `memory_save` uyarısı verilir.
+* **Yönetilen `CLAUDE.md` Bloğu:** `trunkmates init` komutu `CLAUDE.md` (veya `managedRuleFiles` içindeki diğer dosyalar; kurallarını `AGENTS.md`'de tutan projede `AGENTS.md`) yoksa oluşturur; dosya zaten varsa kullanıcının mevcut içeriğine dokunmadan yalnızca `<!-- agent-brain:start --> ... <!-- agent-brain:end -->` bloğunu ekler veya günceller (şablon: [templates/agent-brain-rules.md](../templates/agent-brain-rules.md)).
+* **Otomatik Hook Hatırlatmaları:** `autoInjectSessionRule: true` iken `SessionStart` her oturuma kısa ortak hafıza protokolünü enjekte eder; `nudgeOnLocalMemoryWrite: true` iken bir ajan `MEMORY.md`, `*/memory/*.md`, `CLAUDE.md` veya `AGENTS.md` düzenlediğinde işlem bloklanmadan `memory_save` hatırlatılır; son ikisi için `trunkmates rules` da söylenir.
+
+### Ajan kuralları (`CLAUDE.md`)
+
+Bu dosyaları her oturum açılırken okur. Yeni modeller orada yazanı kelimesi kelimesine alır: artık doğru olmayan kurala da uyar, çelişen iki kuraldan birini rastgele seçer, uzun dosya ise her oturumda süre ve token harcar.
+
+* **Hiç kuralı olmayan proje:** `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md` ve en üstte `AGENTS.md` ya da `.claude/AGENTS.md` yoksa `init` yaklaşık 20 satırlık bir dosya başlatır (`CLAUDE.md`; tek tek klasörlerin kendi `AGENTS.md`'si varsa `AGENTS.md`): bulduğu komutlar (test, tip denetimi, çalıştırma), neyin önce size sorulacağı (elle yayına alma, veri silme, para harcama, projenin dışındakilere yazma) ve iş bitince ne yazılacağı. Sizindir: sonraki `init` ona dokunmaz, `init --remove` onu yalnız hâlâ `init`'in yazacağının aynısıysa siler.
+* **Kuralları `AGENTS.md`'de olan proje:** Claude Code, kökte ya da bir klasörde duran `AGENTS.md`'yi yalnız en üstte `CLAUDE.md` yokken okur; yanında `CLAUDE.md` duranı hiç okumaz. Bu yüzden `init` bloğunu kökteki `AGENTS.md`'ye ekler, `CLAUDE.md` oluşturmaz. 0.6'dan önceki kurulumlarda içinde yalnız bizim bloğumuz olan bir `CLAUDE.md` vardır; `init` yeniden çalıştırılınca blok taşınır, o dosya kalkar. İçi boş bir `CLAUDE.md` de kalkar, çünkü durdukça `AGENTS.md` okunmaz; `init` bunu söyler. Sizin `CLAUDE.md`'niz kalır; onu sonradan yazarsanız bir sonraki `init` bloğu oraya taşır. `trunkmates rules`, bu yüzden okunmayan her `AGENTS.md`'yi söyler (örnek, şablon ve başkasının kodunu taşıyan klasörler hariç).
+* **Kuralı olan proje:** içindekiler değiştirilmez. Toparlanacak bir şey varsa `init` ve `doctor` tek satırla söyler.
+* **`trunkmates rules`**, bu depoda Claude Code'un açılışta yüklediği dosyaları (`@` ile alınanlar ve `paths` taşımayan `.claude/rules/*.md` dahil; kendi `~/.claude/CLAUDE.md` dosyanız ve deponun üstündeki klasörler hariç) uzunluklarıyla, tek tek klasörlerin sonradan okunan dosyalarını, iki kez yazılmış cümleleri, bağıran satırları ve kimsenin okumadığı `AGENTS.md`'yi gösterir. Artık olmayan dosya ve `package.json` betiklerini de söyler, ama yalnız emin olduğunda: ters tırnak içinde, var olan bir klasörle başlayan yol; ters tırnak içinde ya da kabuk komutu bloğunda duran betik. İnternetsiz çalışır, ücreti yoktur, hiçbir şeyi değiştirmez. Sonunda ajana verilecek iş yazar: oku, kalacak, kısalacak ve gidecek olanı tabloyla göster, çelişenleri yan yana koy, evet denmesini bekle, sonra ayrı bir commit'le uygula. Çelişkiyi ancak okuyan bulur; komut onu aramaz.
 
 ### Var olan notları taşıma
 

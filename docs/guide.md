@@ -95,7 +95,7 @@ Without asking for any flag, `trunkmates init`:
 * creates a `projectId` from the `package.json` `name` (or the folder name),
 * reads `defaultWorkerUrl` from `~/.agent-brain/config.json` automatically,
 * scans the repository structure and creates the **Expo/Mobile, Web (Next/Vite), Supabase Edge Functions, Supabase/Prisma Migrations and Shared** lanes automatically,
-* writes `.agent-brain.json`, `.mcp.json`, `.claude/settings.json` and an idempotent `CLAUDE.md` rule block,
+* writes `.agent-brain.json`, `.mcp.json`, `.claude/settings.json` and an idempotent `CLAUDE.md` rule block; a project without any rules for agents also gets a short start above it ("Rules for agents" below),
 * if it finds local Claude memory files, suggests `migrate-memory` with one question, and prints a one-line **`Allowed Domain`** summary for Claude Code Cloud.
 
 `trunkmates doctor` checks the following as a green/yellow/red list: `BRAIN_API_KEY`, the global config, whether `git` and (if there is a Supabase function lane) `deno` are on PATH, whether the `testCommand` script of each lane really exists (for example, it warns if it is `npm run typecheck` but `package.json` has only `check`), whether `.agent-brain-local/` is in `.gitignore`, the live `/health`, the authenticated `/radar` and an authenticated hook probe (`/hooks`), `.claude/settings.json` (`allowedHttpHookUrls`), the setup of the idle session waker and the state of the Git work tree.
@@ -103,6 +103,7 @@ Without asking for any flag, `trunkmates init`:
 The other flags for setup:
 * `trunkmates init --redetect-lanes`: an existing `.agent-brain.json` is kept by default (hand-written lanes are not overwritten); with this flag the lanes are detected again and added.
 * `trunkmates init --lang tr|en`: the language Trunkmates speaks in this project. It is written to the `"language"` field of `.agent-brain.json`; hooks, MCP answers, commands and the `CLAUDE.md` block follow it. Without the flag, these are used in turn: the existing setting, the language of the existing rule block and the language of your system. `AGENT_BRAIN_LANG=tr|en` overrides all of them for the person on that machine only. The language is the only setting the agent key can change on the Worker. Projects set up before 0.4 stay Turkish.
+* `trunkmates init --no-starter`: writes only the block of Trunkmates into a new `CLAUDE.md`, without the short start.
 * `trunkmates setup --no-persist-key`: does not write the key to disk (see above).
 * `trunkmates index --chunk-files <n>` and `trunkmates land --chunk-files <n>`: the code graph is sent to `POST /graph/sync` in pieces that keep each file whole, with retries (the default piece size is in the CLI; a large first scan that stopped halfway goes on where it left off when `index` is run again).
 
@@ -208,8 +209,17 @@ Each project can adjust how shared memory behaves with the optional `memoryPolic
 }
 ```
 
-* **Managed `CLAUDE.md` block:** `trunkmates init` creates `CLAUDE.md` (or the other files in `managedRuleFiles`) if it does not exist; if the file already exists, it only adds or updates the `<!-- agent-brain:start --> ... <!-- agent-brain:end -->` block without touching the user's existing content (template: [templates/agent-brain-rules.md](../templates/agent-brain-rules.md)).
-* **Automatic hook reminders:** with `autoInjectSessionRule: true`, `SessionStart` injects the short shared memory protocol into every session; with `nudgeOnLocalMemoryWrite: true`, when an agent edits `MEMORY.md`, `*/memory/*.md` or `CLAUDE.md`, a `memory_save` warning is given without blocking the operation.
+* **Managed `CLAUDE.md` block:** `trunkmates init` creates `CLAUDE.md` (or the other files in `managedRuleFiles`; `AGENTS.md` in a project that keeps its rules there) if it does not exist; if the file already exists, it only adds or updates the `<!-- agent-brain:start --> ... <!-- agent-brain:end -->` block without touching the user's existing content (template: [templates/agent-brain-rules.md](../templates/agent-brain-rules.md)).
+* **Automatic hook reminders:** with `autoInjectSessionRule: true`, `SessionStart` injects the short shared memory protocol into every session; with `nudgeOnLocalMemoryWrite: true`, when an agent edits `MEMORY.md`, `*/memory/*.md`, `CLAUDE.md` or `AGENTS.md`, a note points to `memory_save` without blocking the operation; for the last two it also points to `trunkmates rules`.
+
+### Rules for agents (`CLAUDE.md`)
+
+Every session reads these files at its start. Newer models take what stands there at its word: a rule that is no longer true is followed, two that contradict each other are followed at random, and a long file costs time and tokens in every session.
+
+* **A project without rules:** when there is no `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md`, and no `AGENTS.md` or `.claude/AGENTS.md` at the top, `init` starts one of about 20 lines (`CLAUDE.md`; `AGENTS.md` when single folders have an `AGENTS.md` of their own): the commands it found (tests, type check, how to run it), what to ask you first (deploying by hand, deleting data, spending money, writing to people outside the project), and how to report when the work is done. It is yours: a later `init` does not touch it, and `init --remove` deletes it only while it is still exactly what `init` would write.
+* **A project whose rules are in `AGENTS.md`:** Claude Code reads an `AGENTS.md`, in the root or in any folder, only while there is no `CLAUDE.md` at the top, and never one that stands next to a `CLAUDE.md`. `init` therefore adds its block to the `AGENTS.md` of the root and creates no `CLAUDE.md`. Setups made before 0.6 have a `CLAUDE.md` with nothing but our block in it; running `init` again moves the block and takes that file away. An empty `CLAUDE.md` goes too, because it would keep the `AGENTS.md` from being read; `init` says so. A `CLAUDE.md` of yours stays, also one you write later: the next `init` moves the block there. `trunkmates rules` names each `AGENTS.md` that is not read because of it (folders with examples, templates or code of others are left out).
+* **A project that has rules:** nothing in them is changed. `init` and `doctor` say in one line when there is something to tidy up.
+* **`trunkmates rules`** lists the files of this repository that Claude Code loads at the start (`@` imports and `.claude/rules/*.md` without `paths` included; your own `~/.claude/CLAUDE.md` and folders above the repository are not) with their length, the files of single folders it reads later, sentences that stand there twice, lines that shout, and an `AGENTS.md` nobody reads. It also names files and `package.json` scripts that are gone, but only where it is sure: a path in backticks that begins in a folder you have, a script in backticks or in a block of shell commands. It works offline, costs nothing and changes nothing. At its end stands what to give an agent: read, show a table of what to keep, shorten and drop, put contradictions side by side, wait for your yes, then apply it as a commit of its own. A contradiction is something only a reader finds; the command does not look for it.
 
 ### Moving existing notes
 

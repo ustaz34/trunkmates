@@ -5,32 +5,41 @@ import type { MemoryCategory } from "./types.js";
 export const AGENT_BRAIN_RULE_START = "<!-- agent-brain:start -->";
 export const AGENT_BRAIN_RULE_END = "<!-- agent-brain:end -->";
 
+/**
+ * Read at the start of every session, on top of the user's own rules: only what an agent has to know before
+ * it looks for a tool. When which tool helps is said by the MCP server itself (mcp/instructions.ts in the
+ * worker); the two must not tell an agent different things.
+ */
 export const DEFAULT_AGENT_BRAIN_RULES_BODY = `## Trunkmates Ortak Protokolü
 
-Bu depo **Trunkmates** çoklu-ajan kontrol kulesine bağlıdır. Tüm yerel ve bulut ajanlar aşağıdaki kurallara uyar:
+Bu depoda aynı anda başka ajanlar da çalışır; Trunkmates onları birbirine bağlar. Çoğunu kancalar kendiliğinden yapar, hangi aracın ne zaman işe yaradığını Trunkmates'in MCP tanıtımı söyler. Bilmen gereken:
 
-1. **Ortak Hafıza Önceliği:** Göreve başlamadan önce \`memory_search\` ile mimari kararları ve tuzakları oku. Proje genelini ilgilendiren yeni kalıcı öğrenimleri yerel \`MEMORY.md\` yerine \`memory_save\` ile kaydet (eski bir kuralı geçersiz kılıyorsan \`supersedes_id\` kullan). Secret, API anahtarı veya yerel makine yolu asla kaydetme.
-2. **Sözleşme Öncelikli Paralel Geliştirme:** Başka şeritleri etkileyecek arayüz/API değişikliklerinde önce \`publish_contract\` ile sözleşmeyi yayınla; bağımlı ajanlar \`subscribe_contract\` ile abone olup güncel sürümü takip eder. Düzenleme öncesi \`claim_symbols\` ile niyetini bildir.
-3. **Kesintisiz Devir (Handoff):** Oturum durmadan veya hesap/makine değişmeden önce \`save_handoff\` ile hedefi, elenen yolları (\`dead_ends_do_not_repeat\`) ve sıradaki adımı kaydet; devralan oturum \`resume_task\` ile kaldığı satırdan devam eder. Kullanıcı oturumun asıl işini verince \`pin_goal\` ile sabitle; sıkıştırmadan sonra geri gelir. Son turlar ve sıkıştırma özeti kendiliğinden saklanır, limit aniden dolsa da görev devralınabilir.
-4. **PR'sız Paralel İniş:** \`main\` dalına doğrudan \`git push\` atma; şerit testini ve atomik Landing Token + bağımlılık kapısını yürütmek için \`trunkmates land\` (veya \`acquire_landing_token\` + \`complete_landing\`) kullan.`;
+- Ana dala \`git push\` ile değil \`trunkmates land\` ile in: testleri koşar, sırasını bekler.
+- Başkalarının da kullandığı bir şeyi (ad, parametre, uç nokta, tablo) değiştireceksen kodu yazmadan önce \`publish_contract\` ile duyur.
+- Sonraki oturumun yeniden keşfedeceği bir şey öğrendiysen \`memory_save\` ile kaydet; yerel notunu ötekiler göremez. İçine sır ya da kendi bilgisayarının yolunu yazma.
+- Yarım kalan işi \`save_handoff\` ile bırak, eski işi \`resume_task\` ile sürdür.`;
 
 export const AGENT_BRAIN_RULES_BODY_EN = `## Trunkmates Shared Protocol
 
-This repository is connected to the **Trunkmates** multi-agent control plane. Every local and cloud agent follows these rules:
+Other agents work in this repository at the same time; Trunkmates connects them. Its hooks do most of it by themselves, and its MCP server says which tool helps when. What you need to know:
 
-1. **Shared memory first:** Before starting, read architecture decisions and pitfalls with \`memory_search\`. Save lasting, project-wide findings with \`memory_save\` instead of a local \`MEMORY.md\` (use \`supersedes_id\` when a rule replaces an older one). Never save a secret, an API key or a path of your own machine.
-2. **Contract before parallel work:** For an interface or API change that affects other lanes, publish it first with \`publish_contract\`; agents that depend on it follow the current version with \`subscribe_contract\`. Announce what you are about to edit with \`claim_symbols\`.
-3. **Seamless handoff:** Before a session ends or moves to another account or machine, record the goal, the approaches ruled out (\`dead_ends_do_not_repeat\`) and the next step with \`save_handoff\`; the next session goes on with \`resume_task\`. When the user gives the session its main job, pin it with \`pin_goal\`; it comes back after a compaction. Recent turns and the compaction summary are kept automatically, so a task can be taken over even when a usage limit hits without warning.
-4. **Parallel landing without PRs:** Do not \`git push\` to the default branch directly; use \`trunkmates land\` (or \`acquire_landing_token\` + \`complete_landing\`), which runs the lane's tests, the landing token and the dependency gate.`;
+- Land on the main branch with \`trunkmates land\`, not with \`git push\`: it runs the tests and waits for its turn.
+- Before you change something others use too (a name, a parameter, an endpoint, a table), announce it with \`publish_contract\`.
+- When you learned something the next session would have to find out again, save it with \`memory_save\`; the others cannot see a local note. Leave out secrets and paths of your own machine.
+- Leave unfinished work with \`save_handoff\`; go on with earlier work with \`resume_task\`.`;
+
+const lineEnd = (text: string) => (text.includes("\r\n") ? "\r\n" : "\n");
 
 /** The file without the managed block; a file that has none comes back unchanged. */
 export function removeManagedRuleBlock(content: string): string {
   const start = content.indexOf(AGENT_BRAIN_RULE_START);
   const end = content.indexOf(AGENT_BRAIN_RULE_END);
   if (start < 0 || end < start) return content;
-  const before = content.slice(0, start).trimEnd();
+  const eol = lineEnd(content);
+  const mark = content.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const before = content.slice(mark.length, start).trimEnd();
   const after = content.slice(end + AGENT_BRAIN_RULE_END.length).trimStart();
-  return [before, after].filter(Boolean).join("\n\n").trimEnd() + (before || after ? "\n" : "");
+  return before || after ? mark + [before, after].filter(Boolean).join(eol + eol).trimEnd() + eol : "";
 }
 
 export function buildManagedRuleBlock(body: string = DEFAULT_AGENT_BRAIN_RULES_BODY): string {
@@ -49,7 +58,8 @@ export function upsertManagedRuleBlock(
   existingContent: string,
   ruleBody: string = DEFAULT_AGENT_BRAIN_RULES_BODY
 ): string {
-  const block = buildManagedRuleBlock(ruleBody);
+  const eol = lineEnd(existingContent);
+  const block = buildManagedRuleBlock(ruleBody).replace(/\r?\n/g, eol);
   const startIdx = existingContent.indexOf(AGENT_BRAIN_RULE_START);
   const endIdx = existingContent.indexOf(AGENT_BRAIN_RULE_END);
 
@@ -57,14 +67,14 @@ export function upsertManagedRuleBlock(
     const before = existingContent.slice(0, startIdx);
     const after = existingContent.slice(endIdx + AGENT_BRAIN_RULE_END.length);
     const merged = `${before}${block}${after}`;
-    return merged.endsWith("\n") ? merged : `${merged}\n`;
+    return merged.endsWith("\n") ? merged : `${merged}${eol}`;
   }
 
   const trimmedExisting = existingContent.trimEnd();
   if (!trimmedExisting) {
-    return `${block}\n`;
+    return `${block}${eol}`;
   }
-  return `${trimmedExisting}\n\n${block}\n`;
+  return `${trimmedExisting}${eol}${eol}${block}${eol}`;
 }
 
 export function isLocalMemoryOrRuleFile(filePath: string): boolean {
@@ -72,7 +82,7 @@ export function isLocalMemoryOrRuleFile(filePath: string): boolean {
   const lower = norm.toLowerCase();
   const base = lower.split("/").pop() ?? "";
 
-  if (base === "memory.md" || base === "claude.md") {
+  if (base === "memory.md" || base === "claude.md" || base === "agents.md") {
     return true;
   }
   if ((lower.startsWith("memory/") || lower.includes("/memory/")) && lower.endsWith(".md")) {
