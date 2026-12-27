@@ -1,6 +1,6 @@
-import { VAULT_MAX_ITEMS, plural, redactSecrets, say, vaultRefuses } from "@agent-brain/shared";
+import { VAULT_MAX_ITEMS, plural, say, vaultRefuses } from "@agent-brain/shared";
 import { timingSafeTokenEquals } from "../security/auth.js";
-import { BrainBackup } from "./backup.js";
+import { BrainBackup, changedFrom } from "./backup.js";
 
 /**
  * The secrets of a project, sealed where they were typed in. This object never sees a value or the key
@@ -69,7 +69,7 @@ export class BrainVault extends BrainBackup {
       `Bir kasa en çok ${VAULT_MAX_ITEMS} şifre tutar.`,
       `A vault holds at most ${VAULT_MAX_ITEMS} secrets.`
     ) };
-    const by = input.by ? redactSecrets(input.by).slice(0, 100) : null;
+    const by = changedFrom(input.by);
     const now = Date.now();
     this.ctx.storage.transactionSync(() => {
       for (const { name, sealed } of input.items) {

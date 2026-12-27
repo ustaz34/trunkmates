@@ -1,4 +1,4 @@
-import { isSealed, plural, say, vaultRefuses } from "@agent-brain/shared";
+import { isSealed, plural, redactSecrets, say, vaultRefuses } from "@agent-brain/shared";
 import { rebuildLexicalIndexes } from "../memory/lexical.js";
 import { BrainLanding } from "./landing.js";
 import { enqueueVectorDeletions } from "../memory/vector-queue.js";
@@ -23,6 +23,10 @@ export interface BackupRow {
   t: string;
   r: Record<string, unknown>;
 }
+
+/** From where a secret was changed, as a short line: others read it on the dashboard and in a terminal. */
+export const changedFrom = (raw: unknown): string | null =>
+  (typeof raw === "string" && redactSecrets(raw.replace(/[\s\p{C}]+/gu, " ").trim()).slice(0, 100)) || null;
 
 /** The vault of a backup passes the same door as a request: a name reaches every session, a value must be sealed. */
 function vaultTakes(table: string, row: Record<string, unknown>): boolean {
@@ -188,6 +192,7 @@ export class BrainBackup extends BrainLanding {
         continue;
       }
       const row = { ...r };
+      if (t === "vault_items") row.changed_by = changedFrom(row.changed_by);
       if (t === "tasks" && typeof row.patch_ref === "string" && row.patch_ref.startsWith("r2:")) {
         const key = ownPatchKey(projectId, row.patch_ref.slice(3));
         const ref = key ? `${bucket ? "r2" : "sqlite"}:${key}` : null;

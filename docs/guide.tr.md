@@ -394,7 +394,7 @@ Testler, betikler ve yayınlar şifre ister: bir API anahtarı, bir veritabanı 
   * 8 karakterden kısa değerler, kısa sayılar, `production` gibi gündelik sözcükler ve kullanıcı adı, yolu ya da sorgusu olmayan web adresleri gizlenmez.
   * Anahtarı yazdığınız sayfa kendi Worker'ınızdan gelir. Cloudflare hesabınıza yayın yapabilen biri o sayfayı değiştirebilir. Bu sizi düşündürüyorsa bir bilgisayarda komutu kullanın.
 * **Anahtar kayboldu ya da artık bilmemesi gereken birinde:** kasayı panoda silin (`DASHBOARD_TOKEN` gerekir), yenisini kurun ve şifreleri alındıkları yerde yenileyin. Bir şifreyi kasadan silmek, onu okumuş olandan geri almaz.
-* **Almadığı adlar:** beynin kendi anahtarları ve bir programın neyi yükleyeceğini belirleyen adlar (`PATH`, `NODE_OPTIONS`, `LD_PRELOAD`, `GIT_SSH_COMMAND` gibi). Bunlar şifre değildir; kasaya koyan biri, kasayı kullanan her bilgisayarda kendi kodunu çalıştırabilirdi.
+* **Almadığı adlar:** beynin kendi anahtarları ve bir programın neyi yükleyeceğini belirleyen adlar (`PATH`, `NODE_OPTIONS`, `LD_PRELOAD`, `GIT_SSH_COMMAND` gibi). Bunlar şifre değildir; kasaya koyan biri, kasayı kullanan her bilgisayarda kendi kodunu çalıştırabilirdi. Liste bilinen adlardan oluşur, eksiksiz olamaz: kasa anahtarını yalnız kodunu çalıştıracağınız kişilere verin. `vault run --only` komuta yalnız söylediğiniz adları verir.
 * **Sınırlar:** 500 şifre, her biri 64 KB. `trunkmates export` kasayı da kilitli hâliyle yedeğe koyar; `import`'tan sonra aynı anahtar açar.
 
 ---

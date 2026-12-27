@@ -237,10 +237,15 @@ async function opened(c: VaultCommand, given?: string): Promise<Opened> {
   }
   // The brain takes no such name, but an imported backup may bring one.
   const refused = sealed.filter((s) => vaultRefuses(s.name)).map((s) => s.name);
-  if (refused.length > 0) console.error(say(
-    `[trunkmates] Kasada olmaması gereken adlar kullanılmadı: ${refused.map(plainText).join(", ")}`,
-    `[trunkmates] Not used, because they have no place in a vault: ${refused.map(plainText).join(", ")}`
-  ));
+  if (refused.length > 0) {
+    // What is no name could be a sentence for the agent that reads this: it is counted, not shown.
+    const names = refused.filter((n) => vaultRefuses(n) !== "bad_name");
+    const rest = refused.length - names.length;
+    console.error(say(
+      `[trunkmates] Kasada olmaması gereken adlar kullanılmadı: ${[...names, ...(rest ? [`${rest} ad daha`] : [])].join(", ")}`,
+      `[trunkmates] Not used, because they have no place in a vault: ${[...names, ...(rest ? [`${rest} more`] : [])].join(", ")}`
+    ));
+  }
   const values = await Promise.all(sealed.filter((s) => !refused.includes(s.name)).map(async ({ name, sealed: text }) => ({ name, value: await vault.open(name, text).catch(() => null) })));
   return {
     vault,
@@ -283,9 +288,10 @@ function chosen({ secrets, damaged }: Opened, only: string[]): Secret[] {
 
 async function list(c: VaultCommand): Promise<void> {
   const vault = await c.client.getVault();
+  const line = (text: string) => plainText(text).replace(/\s+/g, " ");
   if (!vault) return log(`${say("Bu projenin henüz kasası yok.", "This project has no vault yet.")} ${howToMakeOne(c)}`);
   const width = Math.max(0, ...vault.items.map((i) => i.name.length));
-  for (const i of vault.items) console.log(`${i.name.padEnd(width)}  ${new Date(i.updated_at).toISOString().slice(0, 10)}${i.changed_by ? `  ${i.changed_by}` : ""}`);
+  for (const i of vault.items) console.log(`${line(i.name).padEnd(width)}  ${new Date(i.updated_at).toISOString().slice(0, 10)}${i.changed_by ? `  ${line(i.changed_by)}` : ""}`);
   if (vault.items.length === 0) log(say("Kasa boş.", "The vault is empty."));
   const names = new Set(vault.items.map((i) => i.name));
   const missing = c.config.requiredEnv.map((e) => (typeof e === "string" ? e : e.name)).filter((n) => !names.has(n) && !process.env[n]);
