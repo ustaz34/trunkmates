@@ -1,3 +1,4 @@
+import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { specifierMeans } from "../src/brain/interface-notices.js";
@@ -86,6 +87,36 @@ describe("a landing that changes what unfinished work uses", () => {
     await edited(p, "done", "src/b.ts", [["./lib/pay", ["charge"]]]);
     await edited(p, "open", "src/c.ts", [["./lib/pay", ["charge"]]]);
     expect(await report(p, [removed("src/lib/pay.ts", "charge")], undefined, ["src/lib/pay.ts", "src/b.ts"])).toEqual(["open"]);
+  });
+
+  it("keeps what a session changed after the commit, however late the commit is reported", async () => {
+    const p = "in-late";
+    const FILE = "src/lib/pay.ts";
+    for (const s of ["changes", "uses"]) await start(p, s);
+    const told = (ago?: number, session_id?: string) => post(`api/${p}/interface-changes`, { session_id, changed_files: [FILE], changes: [], ...(ago === undefined ? {} : { landed_ago_ms: { [FILE]: ago } }) });
+    const open = () => runInDurableObject(env.PROJECT_BRAIN.getByName(p), (_o, s) => s.storage.sql.exec("SELECT 1 FROM session_files WHERE file_path = ?", FILE).toArray().length);
+
+    // The commit is an hour old and is reported when somebody opens a session; the edit is a moment old.
+    await edited(p, "changes", FILE, []);
+    await told(3_600_000);
+    await told(3_600_000, "changes");
+    expect((await edited(p, "uses", "src/a.ts", [["./lib/pay", ["charge"]]])).additionalContext).toContain("[DEĞİŞMEKTE OLAN DOSYA]");
+    await told(0);
+    expect(await open()).toBe(0);
+
+    // Edited and committed by one command: the hook hears of it when the command is over.
+    const byCommand = () => edited(p, "changes", FILE, [], { touched: [{ path: `${ROOT}/${FILE}`, imports: [], ago_ms: 60_000 }] });
+    await byCommand();
+    await told(30_000);
+    expect(await open()).toBe(0);
+    // It does not make an edit older than it is.
+    await edited(p, "changes", FILE, []);
+    await byCommand();
+    await told(30_000);
+    expect(await open()).toBe(1);
+    // A CLI from before this does not say when.
+    await told();
+    expect(await open()).toBe(0);
   });
 
   it("counts a subagent's edits as its session's, and hands them over with the task", async () => {

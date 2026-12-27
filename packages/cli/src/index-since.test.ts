@@ -208,6 +208,33 @@ describe("index --since-brain (kod haritası CI olmadan güncel)", () => {
     });
   });
 
+  it("says how long ago each file was committed: a file edited since then is open work again", async () => {
+    const state = { code_map_sha: null as string | null };
+    await withBrain(state, async (url, calls) => {
+      const repo = makeRepo(url);
+      const commit = (hoursAgo: number, ...files: string[]) => {
+        for (const f of files) fs.appendFileSync(path.join(repo, "src", f), `// ${hoursAgo}\n`);
+        execFileSync("git", ["add", "."], { cwd: repo });
+        const at = new Date(Date.now() - hoursAgo * 3_600_000).toISOString();
+        execFileSync("git", [...GIT, "commit", "-qm", "x"], { cwd: repo, env: { ...process.env, GIT_COMMITTER_DATE: at } });
+      };
+      try {
+        state.code_map_sha = head(repo);
+        commit(5, "a.ts", "b.ts");
+        commit(3, "b.ts", "ışık.ts");
+        const res = await runCli(repo, ["index", "--since-brain"]);
+        const ago = calls.find((c) => c.sub === "interface-changes")?.body.landed_ago_ms as Record<string, number>;
+        assert.deepEqual(
+          Object.entries(ago).map(([f, ms]) => [f, Math.floor(ms / 3_600_000)]).sort(),
+          [["src/a.ts", 5], ["src/b.ts", 3], ["src/ışık.ts", 3]],
+          res.out
+        );
+      } finally {
+        fs.rmSync(repo, { recursive: true, force: true });
+      }
+    });
+  });
+
   it("a feature branch never becomes the recorded commit", async () => {
     const state = { code_map_sha: null as string | null };
     await withBrain(state, async (url) => {

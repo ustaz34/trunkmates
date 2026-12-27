@@ -2,6 +2,7 @@ import { say } from "@agent-brain/shared";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import ts from "typescript";
+import { tryRunGit } from "./git.js";
 import { parseSourceFile } from "./indexer.js";
 import { extractDeclaredNames, OTHER_SOURCE_EXTS } from "./languages.js";
 
@@ -316,6 +317,26 @@ const comparable = (file: string): boolean => {
   const ext = path.extname(file).toLowerCase();
   return (TS_JS.has(ext) || OTHER_SOURCE_EXTS.includes(ext)) && !NOT_AN_INTERFACE.test(file);
 };
+
+/**
+ * How long ago each of these files was last committed in the range. Git compares every commit with the one
+ * before it, which takes minutes for thousands of them: a file that the newest ones do not touch counts as
+ * committed together with the oldest one read.
+ */
+export function landedAges(cwd: string, before: string, after: string, files: string[], maxCommits = 200): Record<string, number> {
+  const out: Record<string, number> = Object.create(null);
+  const wanted = new Set(files);
+  const args = ["-c", "core.quotepath=off", "log", "--no-renames", "--name-only", "--format=%x00%ct", `--max-count=${maxCommits}`, `${before}..${after}`];
+  let ago = 0, commits = 0;
+  for (const line of (tryRunGit(args, cwd) ?? "").split(/\r?\n/)) {
+    if (line.startsWith("\0")) {
+      ago = Math.max(0, Date.now() - Number(line.slice(1)) * 1000);
+      commits++;
+    } else if (wanted.has(line)) out[line] = Math.min(out[line] ?? Infinity, ago);
+  }
+  if (commits === maxCommits) for (const f of files) out[f] ??= ago;
+  return out;
+}
 
 /** Reads both versions of the files with one `git cat-file --batch` instead of two processes per file. */
 export function gitFileReader(

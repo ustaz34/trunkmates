@@ -5,7 +5,7 @@ export const DEFAULT_LEASE_TTL_SECONDS = 900;
 export const DEFAULT_LANDING_TOKEN_TTL_SECONDS = 60;
 export const DEFAULT_ALARM_INTERVAL_MS = 60_000;
 /** Raised with every change of the installed hook script; the brain tells a session whose script is older. */
-export const HOOK_SCRIPT_VERSION = 20;
+export const HOOK_SCRIPT_VERSION = 21;
 export const MAX_VERBATIM_TURNS = 5;
 export const MAX_VERBATIM_TURN_BYTES = 3 * 1024; // 3 KB UTF-8 hard cap per turn output
 export const INLINE_PATCH_MAX_BYTES = 256 * 1024; // 256 KB compressed SQLite BLOB cap

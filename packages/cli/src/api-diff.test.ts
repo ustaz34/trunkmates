@@ -4,9 +4,38 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { diffFileInterface, diffInterfaces, gitFileReader } from "./api-diff.js";
+import { diffFileInterface, diffInterfaces, gitFileReader, landedAges } from "./api-diff.js";
 
 const names = (before: string, after: string, file = "src/a.ts") => diffFileInterface(file, before, after).map((c) => `${c.kind} ${c.name}`);
+
+describe("how long ago the files of a range were committed", () => {
+  it("reads only the newest commits; an older file counts as old as the oldest one read", () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "ab-ages-"));
+    try {
+      const git = (hoursAgo: number, ...args: string[]) =>
+        execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], {
+          cwd: repo,
+          encoding: "utf8",
+          env: { ...process.env, GIT_COMMITTER_DATE: new Date(Date.now() - hoursAgo * 3_600_000).toISOString() }
+        }).trim();
+      git(0, "init", "-q");
+      const commit = (hoursAgo: number, file: string) => {
+        fs.writeFileSync(path.join(repo, file), `${hoursAgo}`);
+        git(hoursAgo, "add", ".");
+        git(hoursAgo, "commit", "-qm", file);
+        return git(0, "rev-parse", "HEAD");
+      };
+      const before = commit(9, "z.ts");
+      for (const [h, f] of [[7, "a.ts"], [5, "b.ts"], [3, "c.ts"]] as const) commit(h, f);
+      const hours = (max?: number) => Object.entries(landedAges(repo, before, "HEAD", ["a.ts", "b.ts", "c.ts", "never.ts"], max)).map(([f, ms]) => `${f} ${Math.floor(ms / 3_600_000)}`).sort();
+      assert.deepEqual(hours(), ["a.ts 7", "b.ts 5", "c.ts 3"]);
+      assert.deepEqual(hours(2), ["a.ts 5", "b.ts 5", "c.ts 3", "never.ts 5"]);
+      assert.deepEqual(landedAges(repo, "0".repeat(40), "HEAD", ["a.ts"]), Object.create(null));
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("what a change breaks for the files that import it", () => {
   it("reports a name that is gone and a signature a caller can no longer use", () => {

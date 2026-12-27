@@ -52,6 +52,8 @@ export class BrainLanding extends BrainEvolution {
     sha?: string;
     /** The commits these changes came with. */
     shas?: string[];
+    /** How long ago each file was last committed; a CLI before 0.6.0 does not say. */
+    landed_ago_ms?: Record<string, number>;
   }): Promise<{ ok: true; notified: string[] }> {
     const projectId = this.ensureProjectId(input.projectId);
     const notices = this.ctx.storage.transactionSync(() =>
@@ -60,6 +62,7 @@ export class BrainLanding extends BrainEvolution {
         landedBy: input.session_id?.trim() || null,
         changedFiles: input.changed_files,
         shas: input.shas,
+        landedAgoMs: input.landed_ago_ms,
         now: Date.now()
       })
     );

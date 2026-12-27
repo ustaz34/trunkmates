@@ -403,7 +403,7 @@ const headOf = (root) => git(["rev-parse", "--verify", "-q", "HEAD"], root);
 
 /** What a command did in one checkout: files it edited, and files it put back. */
 function commandEffects(b, defaultBranch) {
-  const none = { changed: [], edited: [], restored: [] };
+  const none = { changed: [], edited: [], restored: [], committed: [] };
   const after = dirtySnapshot(b.root);
   if (!after) return none;
   const merging = midMerge(b.gitDir);
@@ -411,18 +411,22 @@ function commandEffects(b, defaultBranch) {
   const changed = changedSince(b.files || {}, after);
   const edited = changed.filter((f) => f in after);
   let restored = changed.filter((f) => !(f in after));
+  const committed = [];
   const head = headOf(b.root);
   if (head && b.head && head !== b.head) {
     restored = []; // committed, or carried along by a checkout
-    // Edited and committed by the same command. Commits it only fetched are older than the command.
-    const raw = git(["-c", "core.quotepath=off", "log", "--no-merges", "--since=" + Math.floor(b.at / 1000), "--format=", "--name-only", "-z", b.head + ".." + head], b.root);
-    for (const f of new Set(raw.split(/[\0\n]+/).filter(Boolean))) if (!(f in (b.files || {})) && !edited.includes(f)) edited.push(f);
+    // Edited and committed by the same command. Commits it only fetched are older than the command, and what
+    // it landed as well is not open work any more.
+    const onMain = git(["rev-parse", "--verify", "-q", "origin/" + defaultBranch], b.root);
+    const raw = git(["-c", "core.quotepath=off", "log", "--no-merges", "--since=" + Math.floor(b.at / 1000), "--format=", "--name-only", "-z", b.head + ".." + head, ...(onMain ? ["^" + onMain] : [])], b.root);
+    for (const f of new Set(raw.split(/[\0\n]+/).filter(Boolean))) if (!(f in (b.files || {})) && !edited.includes(f)) committed.push(f);
+    edited.push(...committed);
   } else if (restored.length) {
     // An earlier commit of this branch may still hold work on the file.
     const open = new Set(git(["-c", "core.quotepath=off", "diff", "--name-only", "-z", "origin/" + defaultBranch + "...HEAD"], b.root).split("\0"));
     restored = restored.filter((f) => !open.has(f));
   }
-  return { changed: [...new Set([...changed, ...edited])], edited, restored };
+  return { changed: [...new Set([...changed, ...edited])], edited, restored, committed };
 }
 
 // --- Bash edit detection (#36) -------------------------------------------------------------
@@ -1872,7 +1876,9 @@ async function main() {
         noteWork(cfg, input.session_id, b.root);
         edited = [...edited, ...did.edited.map((f) => path.join(b.root, f))];
         body.changed_files = [...(body.changed_files || []), ...did.changed.map(here)];
-        body.touched = [...(body.touched || []), ...touchedFiles(did.edited.map((f) => path.join(b.root, f))).map((t) => ({ ...t, path: here(path.relative(b.root, t.path)) }))];
+        // Heard of after its commit, a file would look changed once more since then.
+        const before = (f) => (did.committed.includes(f) ? { ago_ms: Date.now() - b.at } : {});
+        body.touched = [...(body.touched || []), ...did.edited.slice(0, MAX_TOUCHED_FILES).flatMap((f) => touchedFiles([path.join(b.root, f)]).map((t) => ({ ...t, ...before(f), path: here(path.relative(b.root, t.path)) })))];
         body.restored = [...(body.restored || []), ...did.restored.map(here)];
       }
     } catch {}

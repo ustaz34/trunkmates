@@ -982,6 +982,7 @@ async function answerRestApi(request: Request, env: Env, projectId: string, subP
           sha: z.string().max(64).optional(),
           shas: z.array(z.string().max(64)).max(1000).optional(),
           changed_files: z.array(z.string().max(1000)).max(5000),
+          landed_ago_ms: z.record(z.string().max(1000), z.number().min(0)).optional(),
           changes: z
             .array(
               z.object({

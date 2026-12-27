@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { diffInterfaces, gitFileReader } from "./api-diff.js";
+import { diffInterfaces, gitFileReader, landedAges } from "./api-diff.js";
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -1979,12 +1979,14 @@ async function reportInterfaceChanges(
   try {
     const read = gitFileReader(cwd, range.before, range.after, range.files);
     const changes = diffInterfaces(range.files, read);
+    const files = range.files.slice(0, 5000);
     if (range.sessionId && changes.length === 0) return;
     const { notified } = await client.reportInterfaceChanges({
       session_id: range.sessionId,
       sha: range.after,
       ...(range.sessionId ? {} : { shas: (tryRunGit(["rev-list", "--max-count=1000", `${range.before}..${range.after}`], cwd) ?? "").split("\n").filter(Boolean) }),
-      changed_files: range.files.slice(0, 5000),
+      changed_files: files,
+      landed_ago_ms: landedAges(cwd, range.before, range.after, files),
       changes
     });
     if (notified.length > 0) console.log(say(

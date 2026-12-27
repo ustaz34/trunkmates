@@ -18,6 +18,8 @@ export interface TouchedFile {
   path: string;
   /** null: not known (an older hook script); the code map is asked instead. */
   imports: FileImport[] | null;
+  /** Set when it was changed earlier than it is reported. */
+  ago_ms?: number;
 }
 export interface InterfaceChangeReport {
   path: string;
@@ -98,7 +100,8 @@ export function readTouched(raw: unknown, toRepoPath: (p: string) => string | nu
           return [[i[0].slice(0, 300), names]];
         })
       : null;
-    out.push({ path, imports });
+    const ago = Number((t as { ago_ms?: unknown }).ago_ms);
+    out.push({ path, imports, ...(ago > 0 && Number.isFinite(ago) ? { ago_ms: Math.floor(ago) } : {}) });
   }
   return out;
 }
@@ -108,18 +111,23 @@ export function recordTouched(sql: SqlStorage, sessionId: string, files: Touched
   for (const f of files.slice(0, MAX_TOUCHED_PER_CALL)) {
     sql.exec(
       `INSERT INTO session_files (session_id, file_path, imports_json, touched_at) VALUES (?, ?, ?, ?)
-       ON CONFLICT(session_id, file_path) DO UPDATE SET imports_json = excluded.imports_json, touched_at = excluded.touched_at`,
+       ON CONFLICT(session_id, file_path) DO UPDATE SET imports_json = excluded.imports_json, touched_at = MAX(touched_at, excluded.touched_at)`,
       family,
       normalizeRepoPath(f.path),
       f.imports ? JSON.stringify(f.imports) : null,
-      now
+      now - (f.ago_ms ?? 0)
     );
   }
 }
 
-/** What a session landed is on the default branch: its next change there is somebody else's to check. */
-export function forgetLanded(sql: SqlStorage, sessionId: string, files: string[]): void {
-  for (const f of files) sql.exec("DELETE FROM session_files WHERE session_id = ? AND file_path = ?", familyOf(sessionId), f);
+/**
+ * What a session landed is on the default branch: its next change there is somebody else's to check.
+ * `committedAt` when the commits are reported later than they were made: a file changed since then is open work again.
+ */
+export function forgetLanded(sql: SqlStorage, sessionId: string, files: string[], committedAt?: (file: string) => number): void {
+  for (const f of files) {
+    sql.exec("DELETE FROM session_files WHERE session_id = ? AND file_path = ? AND touched_at <= ?", familyOf(sessionId), f, committedAt?.(f) ?? Number.MAX_SAFE_INTEGER);
+  }
 }
 
 /** The work moved to another session, and so do the notices about it. */
@@ -308,14 +316,17 @@ function aliasesOf(sql: SqlStorage, change: InterfaceChangeReport): string[] {
  */
 export function interfaceNotices(
   sql: SqlStorage,
-  input: { changes: InterfaceChangeReport[]; landedBy: string | null; changedFiles: string[]; shas?: string[]; now: number }
+  input: { changes: InterfaceChangeReport[]; landedBy: string | null; changedFiles: string[]; landedAgoMs?: Record<string, number>; shas?: string[]; now: number }
 ): InterfaceNotice[] {
   const { now } = input;
   const changedFiles = [...new Set(input.changedFiles.map(normalizeRepoPath))];
+  const ago = new Map(Object.entries(input.landedAgoMs ?? {}).map(([f, ms]) => [normalizeRepoPath(f), ms]));
+  // Git counts in whole seconds.
+  const committedAt = (file: string) => now - (ago.get(file) ?? 0) + 1000;
   const authors = new Set<string>();
   if (input.landedBy) {
     authors.add(familyOf(input.landedBy));
-    forgetLanded(sql, input.landedBy, changedFiles);
+    forgetLanded(sql, input.landedBy, changedFiles, committedAt);
   } else {
     const inRange = new Set(changedFiles);
     const shas = input.shas ? new Set(input.shas) : null;
@@ -337,7 +348,7 @@ export function interfaceNotices(
     // Several sessions work on it: nobody knows whose commit this is, and for the others it is news.
     for (const c of input.changes) if (editors.get(c.path)?.length === 1) authors.add(editors.get(c.path)![0]!);
     // A file one session was working on and that is now on the default branch: that work has arrived.
-    for (const [file, sessions] of editors) if (sessions.length === 1) forgetLanded(sql, sessions[0]!, [file]);
+    for (const [file, sessions] of editors) if (sessions.length === 1) forgetLanded(sql, sessions[0]!, [file], committedAt);
   }
 
   const fresh: InterfaceChangeReport[] = [];

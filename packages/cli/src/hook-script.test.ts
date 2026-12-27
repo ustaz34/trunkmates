@@ -275,7 +275,8 @@ describe("trunkmates hook script (command hooks)", () => {
           const r = await runHook(repo, event, event === "post-tool" ? input : { ...input, error: "Exit code 1" });
           const b = captured[0]?.body ?? {};
           const rel = (l: unknown) => ((l as string[]) ?? []).map((f) => path.relative(String(b.repo_root), f).split(path.sep).join("/")).sort();
-          return { touched: rel(((b.touched as Array<{ path: string }>) ?? []).map((t) => t.path)), restored: rel(b.restored), url: captured[0]?.url, out: r.stdout };
+          const files = (b.touched as Array<{ path: string; ago_ms?: number }>) ?? [];
+          return { touched: rel(files.map((t) => t.path)), ago: files.map((t) => t.ago_ms), restored: rel(b.restored), url: captured[0]?.url, out: r.stdout };
         };
         assert.deepEqual((await step("Set-Content src/a.ts", () => put(repo, "src/a.ts", "export const a = 5;\n"), "PowerShell")).touched, ["src/a.ts"]);
         const failed = await step("sed … && false", () => put(repo, "src/a.ts", "export const a = 6;\n"), "Bash", "post-tool-failure");
@@ -290,6 +291,20 @@ describe("trunkmates hook script (command hooks)", () => {
           git(repo, "commit", "-qam", "seven");
         });
         assert.deepEqual([both.touched, both.restored], [["src/a.ts"], []]);
+        // Told after the commit, but it is not newer than the commit.
+        const committed = Date.now() - Number(git(repo, "log", "-1", "--format=%ct")) * 1000;
+        assert.ok(both.ago[0]! >= committed - 1000, `${both.ago[0]} ${committed}`);
+        assert.deepEqual((await step("echo", () => put(repo, "src/a.ts", "export const a = 7.5;\n"))).ago, [undefined]);
+        // Edited, committed and landed by one command: nothing is open any more.
+        const landed = await step("x && trunkmates land", () => {
+          git(repo, "commit", "-qam", "seven and a half");
+          put(repo, "src/l.ts", "export const l = 1;\n");
+          git(repo, "add", ".");
+          git(repo, "commit", "-qm", "l");
+          git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+        });
+        assert.deepEqual(landed.touched, []);
+        git(repo, "update-ref", "refs/remotes/origin/main", "HEAD~3");
         put(repo, "src/a.ts", "export const a = 8;\n");
         assert.deepEqual((await step("git checkout -- src/a.ts", () => git(repo, "checkout", "--", "src/a.ts"))).restored, []);
 
@@ -837,7 +852,7 @@ describe("a brain that answers but failed", () => {
     // The brain tells sessions with an older script to update. Changed the script? Raise
     // HOOK_SCRIPT_VERSION (shared/src/types.ts) and put the new hash here.
     const hash = createHash("sha256").update(AGENT_BRAIN_HOOK_SCRIPT.replace(/hook_version = \d+/, "")).digest("hex").slice(0, 16);
-    assert.deepEqual([HOOK_SCRIPT_VERSION, hash], [20, "deaf6665c00c6772"]);
+    assert.deepEqual([HOOK_SCRIPT_VERSION, hash], [21, "f5bd8cb36f0fa0a8"]);
   });
 });
 

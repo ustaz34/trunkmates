@@ -344,6 +344,8 @@ export class BrainClient {
     sha?: string;
     shas?: string[];
     changed_files: string[];
+    /** How long ago each file was last committed. An age, not a time: the clocks of two machines differ. */
+    landed_ago_ms?: Record<string, number>;
     changes: FileInterfaceChange[];
   }): Promise<{ ok: true; notified: string[] }> {
     return this.request("POST", "interface-changes", input);
