@@ -106,3 +106,9 @@ test("the keys of the brain itself have no place in the vault", () => {
   for (const name of ["", "A B", "1A", "A-B", "A".repeat(200)]) assert.equal(vaultRefuses(name), "bad_name", name.slice(0, 5));
   assert.equal(vaultRefuses("STRIPE_KEY"), null);
 });
+
+test("nor has a name that decides what a program loads: it would act on every computer that uses the vault", () => {
+  for (const name of ["PATH", "Path", "PATHEXT", "NODE_OPTIONS", "node_options", "NODE_EXTRA_CA_CERTS", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "BASH_ENV", "PYTHONPATH", "PYTHONSTARTUP", "PERL5OPT", "RUBYOPT", "JAVA_TOOL_OPTIONS", "GIT_SSH_COMMAND", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "npm_config_script_shell", "AGENT_BRAIN_URL"]) assert.equal(vaultRefuses(name), "steers", name);
+  assert.equal(vaultRefuses("brain_api_key"), "own_key", "Windows takes it for the same variable");
+  for (const name of ["GIT_TOKEN", "LD_SDK_KEY", "PYTHONANYWHERE_API_TOKEN", "NODE_AUTH_TOKEN", "NPM_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "HTTPS_PROXY", "NODE_ENV", "ENV", "DATABASE_URL", "PATH_TO_CERT"]) assert.equal(vaultRefuses(name), null, name);
+});

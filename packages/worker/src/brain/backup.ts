@@ -1,4 +1,4 @@
-import { plural, say } from "@agent-brain/shared";
+import { isSealed, plural, say, vaultRefuses } from "@agent-brain/shared";
 import { rebuildLexicalIndexes } from "../memory/lexical.js";
 import { BrainLanding } from "./landing.js";
 import { enqueueVectorDeletions } from "../memory/vector-queue.js";
@@ -22,6 +22,12 @@ const VECTORS_PER_STEP = 2000;
 export interface BackupRow {
   t: string;
   r: Record<string, unknown>;
+}
+
+/** The vault of a backup passes the same door as a request: a name reaches every session, a value must be sealed. */
+function vaultTakes(table: string, row: Record<string, unknown>): boolean {
+  if (table === "vault") return /^[0-9a-f]{32}$/.test(String(row.salt)) && /^[0-9a-f]{64}$/.test(String(row.access_sha256));
+  return table !== "vault_items" || (!vaultRefuses(String(row.name)) && isSealed(String(row.sealed)));
 }
 
 /** One kind of record a person can delete: table, key column and what hangs on it. */
@@ -174,6 +180,10 @@ export class BrainBackup extends BrainLanding {
         continue;
       }
       if (!tables.has(t) || (t === "project_meta" && !EXPORTED_META.has(String(r.key)))) {
+        skipped++;
+        continue;
+      }
+      if (!vaultTakes(t, r)) {
         skipped++;
         continue;
       }

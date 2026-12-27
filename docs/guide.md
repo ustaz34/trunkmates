@@ -394,6 +394,7 @@ Tests, scripts and deploys need secrets: an API key, a database password. The va
   * Values under 8 characters, short numbers, everyday words such as `production` and web addresses without a user, path or query are not crossed out.
   * The page you type the key into comes from your Worker. Whoever can deploy to your Cloudflare account could change that page. If that worries you, use the command on a computer.
 * **The key is lost, or with somebody who must not have it any more:** delete the vault on the dashboard (this needs `DASHBOARD_TOKEN`), make a new one, and change the secrets where they come from. Taking a secret out of the vault does not take it back from who has read it.
+* **Names it refuses:** the keys of the brain itself, and names that decide what a program loads, such as `PATH`, `NODE_OPTIONS`, `LD_PRELOAD` and `GIT_SSH_COMMAND`. They are no secrets, and whoever put one in would have their code run on every computer that uses the vault.
 * **Limits:** 500 secrets, 64 KB each. `trunkmates export` takes the vault along, still locked; after an `import` the same key opens it.
 
 ---

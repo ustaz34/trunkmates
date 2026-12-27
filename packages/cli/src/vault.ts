@@ -20,6 +20,7 @@ import {
 } from "@agent-brain/shared";
 import { AgentBrainApiError, type BrainClient } from "./client.js";
 import { tryRunGit } from "./git.js";
+import { plainText } from "./resume-text.js";
 import type { Secret } from "./vault-mask.js";
 import { runWithSecrets } from "./vault-run.js";
 
@@ -234,7 +235,13 @@ async function opened(c: VaultCommand, given?: string): Promise<Opened> {
     ));
     throw err;
   }
-  const values = await Promise.all(sealed.map(async ({ name, sealed: text }) => ({ name, value: await vault.open(name, text).catch(() => null) })));
+  // The brain takes no such name, but an imported backup may bring one.
+  const refused = sealed.filter((s) => vaultRefuses(s.name)).map((s) => s.name);
+  if (refused.length > 0) console.error(say(
+    `[trunkmates] Kasada olmaması gereken adlar kullanılmadı: ${refused.map(plainText).join(", ")}`,
+    `[trunkmates] Not used, because they have no place in a vault: ${refused.map(plainText).join(", ")}`
+  ));
+  const values = await Promise.all(sealed.filter((s) => !refused.includes(s.name)).map(async ({ name, sealed: text }) => ({ name, value: await vault.open(name, text).catch(() => null) })));
   return {
     vault,
     salt,
@@ -363,6 +370,7 @@ async function set(c: VaultCommand, names: string[]): Promise<void> {
   const refuse = (n: string): string | null => {
     const why = vaultRefuses(n);
     return why === "own_key" ? say(`${n} beynin kendi anahtarıdır, kasaya konmaz`, `${n} is a key of the brain itself and does not go into the vault`)
+      : why === "steers" ? say(`${n} programların neyi yükleyeceğini belirler; kasada olsaydı onu kullanan her bilgisayarda etkili olurdu`, `${n} decides what programs load; in the vault it would act on every computer that uses it`)
       : why ? say("Verilen ad bir ortam değişkeni adı değil (harf, rakam ve _)", "The name you gave is none for an environment variable (letters, digits and _)") : null;
   };
   for (const n of names) {
@@ -378,7 +386,7 @@ async function set(c: VaultCommand, names: string[]): Promise<void> {
     const wanted = names.length > 0 ? all.filter((s) => names.includes(s.name)) : all;
     items = wanted.filter((s) => s.value !== "" && !refuse(s.name));
     const left = wanted.filter((s) => !items.includes(s)).map((s) => s.name);
-    if (left.length > 0) log(say(`Alınmadı (boş, beynin kendi anahtarı ya da değişken adı değil): ${left.join(", ")}`, `Left out (empty, a key of the brain itself, or no name for a variable): ${left.join(", ")}`));
+    if (left.length > 0) log(say(`Alınmadı (boş, beynin kendi anahtarı, programları yönlendiren bir ad ya da değişken adı değil): ${left.join(", ")}`, `Left out (empty, a key of the brain itself, a name that steers programs, or none for a variable): ${left.join(", ")}`));
   } else {
     const value = await secretInput(say(`${names[0]} (yazarken görünmez): `, `${names[0]} (not shown while you type): `));
     if (!value) throw new Error(say(
@@ -432,6 +440,8 @@ async function pull(c: VaultCommand): Promise<void> {
   const added = [...lines].filter(([n]) => !own.has(n)).map(([, line]) => line);
   if (added.length > 0) text = text + (text && !text.endsWith("\n") ? eol : "") + added.join(eol) + eol;
   if (text !== old) {
+    // A file that was there keeps its mode: with secrets in it, it is for its owner alone.
+    if (fs.existsSync(file)) fs.chmodSync(file, fs.statSync(file).mode & 0o700);
     fs.writeFileSync(file, text, { mode: 0o600 });
     log(say(`${name} dosyasına yazıldı: ${[...lines.keys()].join(", ")}`, `Written to ${name}: ${[...lines.keys()].join(", ")}`));
   } else log(say(`${name} dosyasında eksik yok.`, `Nothing is missing in ${name}.`));

@@ -67,9 +67,24 @@ export async function openVault(key: string, salt: string): Promise<OpenVault> {
 /** The keys to the brain itself: the first two open the vault, the third is the owner's and not for agents. */
 const OWN_KEYS = new Set(["BRAIN_API_KEY", VAULT_KEY_ENV, "DASHBOARD_TOKEN"]);
 
-export function vaultRefuses(name: string): "bad_name" | "own_key" | null {
+/**
+ * Names that decide which program runs, what it loads, or where this command sends its key. None is a secret,
+ * and a value put into the vault in one session would run code on the computer of everybody who uses it.
+ */
+const STEERS = new RegExp(`^(?:${[
+  "PATH|PATHEXT|COMSPEC|SHELL|SHELLOPTS|BASHOPTS|BASH_ENV|BASH_FUNC.*|IFS|PS4|PROMPT_COMMAND|ZDOTDIR|HOME|USERPROFILE|SYSTEMROOT|WINDIR",
+  "LD_(?:PRELOAD|LIBRARY_PATH|AUDIT)|DYLD_.*",
+  "NODE_(?:OPTIONS|PATH|EXTRA_CA_CERTS|TLS_REJECT_UNAUTHORIZED)|NPM_CONFIG_.*|BUN_OPTIONS",
+  "PYTHON(?:PATH|HOME|STARTUP|INSPECT|USERBASE|EXECUTABLE|WARNINGS|BREAKPOINT)|PERL5?(?:OPT|LIB|DB)|RUBY(?:OPT|LIB)|(?:_|JDK_)?JAVA_(?:TOOL_)?OPTIONS",
+  "GIT_(?:SSH|SSH_COMMAND|EXEC_PATH|CONFIG.*|ASKPASS|EDITOR|SEQUENCE_EDITOR|PAGER|EXTERNAL_DIFF|PROXY_COMMAND|TEMPLATE_DIR|DIR|WORK_TREE)|SSH_ASKPASS|EDITOR|VISUAL|PAGER",
+  "AGENT_BRAIN_.*"
+].join("|")})$`, "i");
+
+/** Why a name has no place in the vault; case does not matter, as on Windows. */
+export function vaultRefuses(name: string): "bad_name" | "own_key" | "steers" | null {
   if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name)) return "bad_name";
-  return OWN_KEYS.has(name) ? "own_key" : null;
+  if (OWN_KEYS.has(name.toUpperCase())) return "own_key";
+  return STEERS.test(name) ? "steers" : null;
 }
 
 export interface EnvEntry {

@@ -217,6 +217,9 @@ const VaultNameSchema = z.string().superRefine((name, ctx) => {
   if (why) ctx.addIssue({ code: "custom", message: why === "own_key" ? say(
     `${name} beynin kendi anahtarıdır, kasaya konmaz`,
     `${name} is a key of the brain itself and does not go into the vault`
+  ) : why === "steers" ? say(
+    `${name} programların neyi yükleyeceğini belirler; kasaya konmaz`,
+    `${name} decides what programs load; it does not go into the vault`
   ) : say(
     "ad yalnız harf, rakam ve _ içerebilir, rakamla başlayamaz",
     "a name has only letters, digits and _, and does not start with a digit"

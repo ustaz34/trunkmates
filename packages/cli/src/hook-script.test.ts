@@ -650,10 +650,18 @@ describe("hook script: code map refresh at session start", () => {
     );
     return { cli, marker };
   }
-  // Whether the console this command runs in is a window somebody sees.
+  // Whether the console this command runs in is a window somebody sees. Asked without a cmdlet: Add-Type
+  // starts a compiler and a search through every module, which took a CI machine up to a minute.
   const SAY_WINDOW =
     "import { spawnSync } from 'node:child_process';\nconsole.log('started');\n" +
-    "const ps = 'Add-Type -Namespace N -Name W -MemberDefinition \\'[DllImport(\"kernel32.dll\")] public static extern IntPtr GetConsoleWindow(); [DllImport(\"user32.dll\")] public static extern bool IsWindowVisible(IntPtr h);\\'; [string][N.W]::IsWindowVisible([N.W]::GetConsoleWindow())';\n" +
+    `const ps = ${JSON.stringify([
+      "$t = [AppDomain]::CurrentDomain.DefineDynamicAssembly([Reflection.AssemblyName]::new('N'), 'Run').DefineDynamicModule('N').DefineType('W', 'Public')",
+      "$a = 'Public,Static,PinvokeImpl'",
+      "$t.DefinePInvokeMethod('GetConsoleWindow', 'kernel32.dll', $a, 'Standard', [IntPtr], [Type[]]@(), 'Winapi', 'Auto').SetImplementationFlags('PreserveSig')",
+      "$t.DefinePInvokeMethod('IsWindowVisible', 'user32.dll', $a, 'Standard', [bool], [Type[]]@([IntPtr]), 'Winapi', 'Auto').SetImplementationFlags('PreserveSig')",
+      "$w = $t.CreateType()",
+      "[string]$w::IsWindowVisible($w::GetConsoleWindow())"
+    ].join("; "))};\n` +
     "console.log('window: ' + (process.platform === 'win32' ? spawnSync('powershell', ['-NoProfile', '-Command', ps], { encoding: 'utf8' }).stdout.trim() : 'False'));\n";
   async function waitFor(file: string): Promise<boolean> {
     for (let i = 0; i < 50; i++) {
@@ -735,7 +743,6 @@ describe("hook script: code map refresh at session start", () => {
           assert.match(fs.readFileSync(log, "utf8"), what);
         };
         await logged(/^started/, 10);
-        // Asking Windows compiles a few lines first, which takes a busy machine a while.
         await logged(/^window: False/m, 60);
       }
     );

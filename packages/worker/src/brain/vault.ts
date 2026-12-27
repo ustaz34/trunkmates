@@ -1,4 +1,4 @@
-import { VAULT_MAX_ITEMS, plural, redactSecrets, say } from "@agent-brain/shared";
+import { VAULT_MAX_ITEMS, plural, redactSecrets, say, vaultRefuses } from "@agent-brain/shared";
 import { timingSafeTokenEquals } from "../security/auth.js";
 import { BrainBackup } from "./backup.js";
 
@@ -100,10 +100,10 @@ export class BrainVault extends BrainBackup {
     return { ok: true };
   }
 
-  /** What a new session is told. Names are plain identifiers (vaultRefuses), so they can carry no instruction. */
+  /** What a new session is told. An imported backup may hold other names than the vault takes: they could carry an instruction. */
   async vaultNames(input: { projectId: string }): Promise<string[]> {
     this.ensureProjectId(input.projectId);
-    return this.ctx.storage.sql.exec<{ name: string }>("SELECT name FROM vault_items ORDER BY name").toArray().map((r) => r.name);
+    return this.ctx.storage.sql.exec<{ name: string }>("SELECT name FROM vault_items ORDER BY name").toArray().map((r) => r.name).filter((n) => !vaultRefuses(n));
   }
 
   private async withoutKey(access: string): Promise<Refused | null> {

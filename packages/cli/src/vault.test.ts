@@ -263,6 +263,7 @@ describe("trunkmates vault", () => {
     fs.writeFileSync(envFile(), `STRIPE_KEY=${SECRET}\nMAPS_KEY='m a p s # 1'\nB=2\n`);
     await cli(["vault", "set", "--from", ".env"]);
     fs.writeFileSync(envFile(), "# mine\r\nSTRIPE_KEY=my-own-test-key\r\nOTHER=1");
+    fs.chmodSync(envFile(), 0o644);
     const pulled = await cli(["vault", "pull"]);
     assert.equal(pulled.code, 0, pulled.err);
     assert.ok(!(pulled.out + pulled.err).includes(SECRET));
@@ -270,6 +271,7 @@ describe("trunkmates vault", () => {
     let now = fs.readFileSync(envFile(), "utf8");
     assert.ok(now.startsWith("# mine\r\nSTRIPE_KEY=my-own-test-key\r\nOTHER=1\r\n"), JSON.stringify(now));
     assert.match(now, /\r\nMAPS_KEY='m a p s # 1'\r\n/);
+    if (process.platform !== "win32") assert.equal(fs.statSync(envFile()).mode & 0o777, 0o600, "a file others could read holds secrets now");
     await cli(["vault", "pull", "--replace"]);
     now = fs.readFileSync(envFile(), "utf8");
     assert.ok(now.startsWith(`# mine\r\nSTRIPE_KEY=${SECRET}\r\nOTHER=1\r\n`), JSON.stringify(now));
@@ -359,6 +361,18 @@ describe("trunkmates vault", () => {
     const other = await cli(["vault", "run", "--only", "STRIPE_KEY", "--", ...inner("--only", "MAPS_KEY")], { env: { BRAIN_VAULT_KEY } });
     assert.equal(other.code, 1);
     assert.match(other.err, /MAPS_KEY/);
+  });
+
+  it("gives a command nothing that decides what programs load, not even from a vault that holds it", async () => {
+    await withVault({ STRIPE_KEY: SECRET, NODE_OPTIONS: "--require ./other.cjs" });
+    const ran = await cli(["vault", "run", "--", ...node("console.log(process.env.STRIPE_KEY.length, process.env.NODE_OPTIONS)")], { env: { NODE_OPTIONS: undefined } });
+    assert.equal(ran.out, `${SECRET.length} undefined\n`);
+    assert.match(ran.err, /NODE_OPTIONS/, "and says so");
+    fs.writeFileSync(envFile(), "PATH=/tmp/x\nMAPS_KEY=m1a2p3s4\n");
+    assert.match((await cli(["vault", "set", "PATH"], { stdin: "/tmp/x" })).err, /PATH decides/);
+    assert.match((await cli(["vault", "set", "--from", ".env"])).out, /Left out.*PATH/);
+    assert.deepEqual([...vault!.items.keys()].sort(), ["MAPS_KEY", "NODE_OPTIONS", "STRIPE_KEY"]);
+    assert.equal((await cli(["vault", "remove", "NODE_OPTIONS"])).code, 0);
   });
 
   it("refuses a line break in an argument of a .cmd, which would cut the rest off", { skip: process.platform !== "win32" }, async () => {

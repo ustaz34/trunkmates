@@ -501,7 +501,7 @@ $("tab-vault").addEventListener("submit", act(async (e) => {
   } else if (e.target.id === "secret-form") {
     const name = $("secret-name").value.trim();
     const why = vaultRefuses(name);
-    if (why) throw new Error(why === "own_key" ? say(`${name} beynin kendi anahtarıdır, kasaya konmaz.`, `${name} is a key of the brain itself and does not go into the vault.`) : say("Ad yalnız harf, rakam ve _ içerebilir, rakamla başlayamaz.", "A name has only letters, digits and _, and does not start with a digit."));
+    if (why) throw new Error(why === "own_key" ? say(`${name} beynin kendi anahtarıdır, kasaya konmaz.`, `${name} is a key of the brain itself and does not go into the vault.`) : why === "steers" ? say(`${name} programların neyi yükleyeceğini belirler; kasaya konmaz.`, `${name} decides what programs load; it does not go into the vault.`) : say("Ad yalnız harf, rakam ve _ içerebilir, rakamla başlayamaz.", "A name has only letters, digits and _, and does not start with a digit."));
     // A line break at the end comes from copying, not from the secret.
     if (await putIn([{ name, value: $("secret-value").value.replace(/\r?\n$/, "") }])) e.target.reset();
   } else if (e.target.id === "env-form") {
