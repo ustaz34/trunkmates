@@ -8,3 +8,4 @@ export * from "./paths.js";
 export * from "./sensitive-content.js";
 export * from "./text.js";
 export * from "./lang.js";
+export * from "./vault.js";

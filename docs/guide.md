@@ -4,7 +4,7 @@
 
 Every feature, setting and off switch, explained. The short introduction and the installation are on the home page. The names of files, the MCP server, the Worker and the environment variables are still `agent-brain`; the `agent-brain` command also does the same as `trunkmates`.
 
-**Contents:** [Install](#install) · [Daily workflow](#daily-workflow) · [What an agent sees, and when](#what-an-agent-sees-and-when) · [Shared memory](#shared-memory) · [Working together and contracts](#working-together-and-contracts) · [Messages and wake-up](#messages-and-wake-up) · [Landing on the main branch](#landing-on-the-main-branch) · [Work is not lost](#work-is-not-lost-handoff-and-code-backup) · [Deploy](#deploy) · [Code map](#code-map) · [Dashboard and report](#dashboard-and-report) · [Rules agents add](#rules-agents-add) · [Off switches](#off-switches) · [Security](#security-notes) · [Backup and delete](#backup-restore-and-delete) · [Maintenance](#vectorize-schema-and-maintenance) · [Plan and limits](#cloudflare-plan-and-limits)
+**Contents:** [Install](#install) · [Daily workflow](#daily-workflow) · [What an agent sees, and when](#what-an-agent-sees-and-when) · [Shared memory](#shared-memory) · [Working together and contracts](#working-together-and-contracts) · [Messages and wake-up](#messages-and-wake-up) · [Landing on the main branch](#landing-on-the-main-branch) · [Work is not lost](#work-is-not-lost-handoff-and-code-backup) · [Vault](#vault-passwords-and-api-keys) · [Deploy](#deploy) · [Code map](#code-map) · [Dashboard and report](#dashboard-and-report) · [Rules agents add](#rules-agents-add) · [Off switches](#off-switches) · [Security](#security-notes) · [Backup and delete](#backup-restore-and-delete) · [Maintenance](#vectorize-schema-and-maintenance) · [Plan and limits](#cloudflare-plan-and-limits)
 
 ## Architecture diagram
 
@@ -55,7 +55,7 @@ pnpm install
 pnpm run install:local     # if pnpm says it has no "global bin" folder, run once: pnpm setup, then a new terminal
 ```
 
-It is installed separately on every computer and in the setup script of a cloud environment: without the command, no code backup is taken and nothing can land (the session is told when it opens). To update, run `git pull` in this folder and `pnpm run install:local` again.
+It is installed separately on every computer and in the [setup script of a cloud environment](#3-prepare-a-cloud-environment): without the command, no code backup is taken and nothing can land (the session is told when it opens). To update, run `git pull` in this folder and `pnpm run install:local` again.
 
 Then, with one command, both set up and deploy the Cloudflare infrastructure and write your global user profile (`~/.agent-brain/config.json`) and the permanent `BRAIN_API_KEY` environment variable:
 
@@ -107,7 +107,25 @@ The other flags for setup:
 * `trunkmates setup --no-persist-key`: does not write the key to disk (see above).
 * `trunkmates index --chunk-files <n>` and `trunkmates land --chunk-files <n>`: the code graph is sent to `POST /graph/sync` in pieces that keep each file whole, with retries (the default piece size is in the CLI; a large first scan that stopped halfway goes on where it left off when `index` is run again).
 
-* **Missing environment warning (no vault, only names):** `SessionStart` finds, in every session, the environment variables and MCP commands that are missing: the `requiredEnv` list in `.agent-brain.json` (`["STRIPE_KEY", {"name": "MAPS_KEY", "purpose": "map tests"}]`), `${NAME}` references without a default in `.mcp.json`, and stdio MCP commands that are not on PATH (`uvx`, `npx` …). A name defined in the process or in a local `.env`/`.env.local` file does not count as missing (only the key names are read). The agent is told what is missing; it tells the user to add it to the environment settings in a cloud session, or to `.env` or the shell locally. Values are never read, and never written to the brain, to a file or to the chat.
+* **Missing environment warning (only names):** `SessionStart` finds, in every session, the environment variables and MCP commands that are missing: the `requiredEnv` list in `.agent-brain.json` (`["STRIPE_KEY", {"name": "MAPS_KEY", "purpose": "map tests"}]`), `${NAME}` references without a default in `.mcp.json`, and stdio MCP commands that are not on PATH (`uvx`, `npx` …). A name defined in the process or in a local `.env`/`.env.local` file does not count as missing (only the key names are read). The agent is told what is missing; it tells the user to add it to the environment settings in a cloud session, to `.env` or the shell locally, or to the project's [vault](#vault-passwords-and-api-keys). A name that is in the vault does not count as missing, except where an MCP server reads it from the environment; a session that does not have the key of the vault is told so. Values are never read here, and never written to the brain, to a file or to the chat.
+
+### 3. Prepare a cloud environment
+
+A project can live in cloud sessions alone, without a copy on any computer of yours. The environment is prepared once; after that every session you start in it is ready, from the browser and from the mobile app:
+
+1. At claude.ai/code, open the environment selector under the message box and edit your environment, or add a new one.
+2. **Environment variables:** `BRAIN_API_KEY=…`, and `BRAIN_VAULT_KEY=…` if the project has a [vault](#vault-passwords-and-api-keys). Everybody who can use the environment can read them.
+3. **Setup script:** it runs before the variables are there, so it only installs the command. Landing, code backups and the vault need it:
+
+   ```bash
+   git clone --depth 1 https://github.com/ustaz34/trunkmates /opt/trunkmates
+   cd /opt/trunkmates && corepack enable && pnpm install --frozen-lockfile && pnpm build
+   cd packages/cli && npm link
+   ```
+
+   Claude Code keeps the result for a while instead of running the script in every session. To get a new version of Trunkmates at once, change something in the script.
+4. **Network access:** with *Limited*, add the host of your Worker to *Allowed domains*: `agent-brain-worker.<your-subdomain>.workers.dev`.
+5. Start the session with this one repository, and not as a thread of a claude.ai project: in those threads, and in a session with several repositories, Claude Code does not load the hooks and MCP servers of the repository.
 
 ---
 
@@ -341,6 +359,45 @@ If a waiting job stops at landing, the owner of the awaited work is told once (`
 
 ---
 
+## Vault: passwords and API keys
+
+Tests, scripts and deploys need secrets: an API key, a database password. The vault of a project keeps them once, for every computer and every cloud session, so that nobody passes `.env` files around or types a key into a conversation.
+
+* **Without any computer** (a phone will do):
+  1. Open the dashboard: the address of your Worker, with the project id and `DASHBOARD_TOKEN`. If it has no **Vault** tab, the brain is older than 0.8: run `trunkmates setup --deploy` again first.
+  2. In **Vault**, make the vault and copy its key into your password manager. The key is made in your browser and stays only in that tab: once the tab is closed, nobody can show it to you again.
+  3. Add the line `BRAIN_VAULT_KEY=…` to the variables of your cloud environment at claude.ai/code, next to `BRAIN_API_KEY`. ([How to prepare that environment](#3-prepare-a-cloud-environment).)
+  4. Add the secrets one by one, or paste a whole `.env`. Every session that starts after that can use them.
+
+  A cloud session itself makes no vault: the only copy of the key would go away with its machine.
+* **In a terminal:**
+
+  ```bash
+  trunkmates vault create               # or make it on the dashboard
+  trunkmates vault key                  # on the next computer: paste the key once
+  trunkmates vault set STRIPE_KEY       # asks for the value; one of many lines can be pasted
+  trunkmates vault set --from .env      # takes a whole file; --replace writes over values that differ
+  trunkmates vault                      # the names in it, and what the project still needs
+  trunkmates vault run -- npm test      # this command has the secrets, its output does not show them
+  trunkmates vault pull                 # writes the missing ones to a .env that git ignores, for a tool that reads nothing else
+  trunkmates vault remove STRIPE_KEY
+  ```
+
+  A value that is in a file: `trunkmates vault set SIGNING_KEY < key.pem`, in PowerShell `Get-Content key.pem -Raw | trunkmates vault set SIGNING_KEY`. A value is text (UTF-8, 64 KB at most); turn a binary file into base64 first.
+
+* **What an agent sees:** when a session opens, the names (never a value) and how to run a command with them. `vault run` gives the values to that one command and crosses them out of what it prints: `[hidden: STRIPE_KEY]`, also when they come out as JSON, URL-encoded, in hex or in base64 (on one line). `--only A,B` gives a command only these. A script in it that says `vault run` itself gets the same values. A value is never taken as an argument, because it would stay in the history of the shell.
+* **MCP servers** get their environment when Claude Code starts them. To start one with the vault, put `vault run` in front of its command in `.mcp.json` and take the variable out of its `env`: `"command": "trunkmates", "args": ["vault", "run", "--only", "MAPS_KEY", "--", "npx", "-y", "maps-server"]`. A server at an address (`"type": "http"`) can only take the variable from the environment.
+* **How it is locked:** with AES-256-GCM, in your browser or in the command, by a key derived from the vault key (HKDF-SHA256); each value is bound to its name. The brain gets the locked values, the names, when and from where they were changed, and a proof derived from the key, of which it keeps the SHA-256. The key itself is never sent, so the brain has nothing to open a value with. On a computer the key is in `~/.agent-brain/vault-keys.json` (mode 600; on Windows, in your user folder), unencrypted, like `BRAIN_API_KEY`.
+* **What it does not do:**
+  * Whoever has the vault key and a key of the brain (or an export of the project) can read every secret in the vault: everybody who can use the cloud environment, and an agent that is determined to, because the command it runs has the value. Crossing out keeps a secret from getting into a conversation by accident. It is no barrier against somebody who wants it out.
+  * Only the output of `vault run` is crossed out. A `.env` written by `vault pull` can be read like any other file, and in a cloud session `printenv` shows the vault key itself, as it shows every variable of the environment.
+  * Values under 8 characters, short numbers, everyday words such as `production` and web addresses without a user, path or query are not crossed out.
+  * The page you type the key into comes from your Worker. Whoever can deploy to your Cloudflare account could change that page. If that worries you, use the command on a computer.
+* **The key is lost, or with somebody who must not have it any more:** delete the vault on the dashboard (this needs `DASHBOARD_TOKEN`), make a new one, and change the secrets where they come from. Taking a secret out of the vault does not take it back from who has read it.
+* **Limits:** 500 secrets, 64 KB each. `trunkmates export` takes the vault along, still locked; after an `import` the same key opens it.
+
+---
+
 ## Deploy
 
 * **Deploy and migration lock:** When an agent runs a deploy or migration command (Supabase functions and migrations, Cloudflare Worker, Vercel, Netlify, Firebase, Fly, Railway, Google Cloud, Terraform, Pulumi, CDK, Helm, kubectl, `prisma migrate deploy`, an npm package, package scripts with `deploy` or `release` in their name; Supabase MCP tools), the hook recognises what is being deployed. If another session is deploying the same thing at that moment, the command stops and says who is deploying; the lock opens when the deploy finishes, at the latest in 10 minutes. The commit of the last deploy is stored too: if this copy does not have the changes of that deploy, the deploy is stopped once, because it would take that deploy back; if the command is repeated as it is, it goes through. The comparison is by content, so work landed by rebase does not count as missing. Dry runs and local database commands are out of scope. A deploy started in the background is recorded when it finishes, with the commit it was started from; one that stopped halfway or failed does not count as "deployed". A deploy made from inside your own script is recognised only by the script's name.
@@ -352,12 +409,7 @@ If a waiting job stops at landing, the owner of the awaited work is told once (`
 
 * **Local incremental code scanner (`trunkmates index [--full] [--since-brain]`):** statically extracts from TS/JS/TSX/SQL files the `import`/`export` statements, Supabase/SQL table references (`.from()`, `CREATE TABLE`, `.rpc()`), API/Edge Function endpoints and the optional `flows` workflows in `.agent-brain.json` (`init` finds the flows itself if the flow list is empty: if the repository has the Ortak Beyin area files `docs/beyin/alanlar/*.json`, from the older tool of that name, it takes them with `kaliplar`/`disla`/`skill`, otherwise it turns into flows the subfolders with at least 3 source files of folders such as `src/features`, `src/modules`, `apps`, `packages`; it does not touch hand-written flows, `--redetect-flows` writes them again); it syncs only the nodes whose `content_hash` changed to DO SQLite + Vectorize (`kind: "code_map"`).
 * **Automatic impact injection & MCP:** the `PreToolUse` hook adds the 1–2 hop impact neighbours of the edited file as an `[IMPACT RADAR]` note, without blocking. Agents can also use the `get_impact_radius(file_path, depth?)` and `search_code_map(query)` MCP tools.
-* **Keeping the code map current (no CI needed):** The brain keeps which main branch commit the map was last built from (`get_radar` → `code_map_sha`). `trunkmates index --since-brain` sends only the files changed since that commit (`git diff`, deleted ones included); if the map is current it does nothing. The commit is recorded only if HEAD is at the tip of the main branch, so a feature branch does not show the map as "current"; a file with uncommitted changes enters the map as it is in the commit. In a session opened at the tip of the main branch, the `SessionStart` hook starts this command in the background if the map is behind (it does not hold up the session; output in `.agent-brain-local/auto-index.log`, a 15-minute lock in `.agent-brain-local/auto-index.lock`). The CLI is found from `AGENT_BRAIN_CLI`, `node_modules/.bin` or PATH; if it is not found, the agent tells the user to install it. To turn it off, `AGENT_BRAIN_AUTO_INDEX=0`. For cloud sessions, add this to the environment's setup script and set the `AGENT_BRAIN_CLI` variable to `/opt/trunkmates/packages/cli/dist/index.js`:
-
-```bash
-git clone --depth 1 https://github.com/ustaz34/trunkmates /opt/trunkmates
-cd /opt/trunkmates && corepack enable && pnpm install --frozen-lockfile && pnpm build
-```
+* **Keeping the code map current (no CI needed):** The brain keeps which main branch commit the map was last built from (`get_radar` → `code_map_sha`). `trunkmates index --since-brain` sends only the files changed since that commit (`git diff`, deleted ones included); if the map is current it does nothing. The commit is recorded only if HEAD is at the tip of the main branch, so a feature branch does not show the map as "current"; a file with uncommitted changes enters the map as it is in the commit. In a session opened at the tip of the main branch, the `SessionStart` hook starts this command in the background if the map is behind (it does not hold up the session; output in `.agent-brain-local/auto-index.log`, a 15-minute lock in `.agent-brain-local/auto-index.lock`). The CLI is found from `AGENT_BRAIN_CLI`, `node_modules/.bin` or PATH; if it is not found, the agent tells the user to install it. To turn it off, `AGENT_BRAIN_AUTO_INDEX=0`. In cloud sessions the command comes from the [setup script of the environment](#3-prepare-a-cloud-environment).
 
 ---
 
@@ -366,7 +418,7 @@ cd /opt/trunkmates && corepack enable && pnpm install --frozen-lockfile && pnpm 
 The dashboard is at the Worker's own address and asks for `DASHBOARD_TOKEN`.
 
 * **The herd:** every running session is an elephant, and a subagent is a calf walking behind the one that started it. The one at the front is the session landing on the main branch at that moment. When a new commit arrives on the main branch, the commit dot at the top plays once.
-* **Tabs:** Overview (sessions, landings, events), Shared memory (search and new record), Tasks and contracts, Live map, Questions and approvals. The number on a tab is the number of things waiting for you or recorded there.
+* **Tabs:** Overview (sessions, landings, events), Shared memory (search and new record), Tasks and contracts, Vault (names only; a value can be copied, not shown), Live map, Questions and approvals. The number on a tab is the number of things waiting for you or recorded there.
 * **Names:** a session appears under the same name everywhere: the last part of its branch, or the name of its task if it is on the main branch.
 * **Appearance:** light and dark theme, phone width, Turkish and English. The language is taken from your browser on first open; the button at the top right changes it.
 * **Live map:** the dashboard's map draws sessions, tasks, contracts, files, pending dependencies and open questions live; clicking a box opens what the brain knows about it.
@@ -418,6 +470,7 @@ Per project: `memoryPolicy` in `.agent-brain.json` (above) and the `testReport` 
   | `GET /api/:projectId/status` (either key) | Database size, number of files on the map, vectors waiting and the last error in the brain. `trunkmates doctor` and the dashboard show this. |
   | `PUT /api/:projectId/retention` (read: `GET`, either key) | Retention periods: `pruneIntervalMinutes`, `sessionDays`, `landingDays`, `landedCommitsKeep`, `eventDays` … (the `PUT` body may be partial, an unknown field gets 400). |
   | `GET`/`POST …/backup`, `POST …/restore`, `DELETE …/records/:type/:id`, `DELETE …/project` | Backup, restore and delete ("Backup, restore and delete" below). |
+  | `DELETE /api/:projectId/vault` | Deletes the vault with everything in it. (`GET vault` lists the names, either key; `vault/values`, `vault/items` and `vault/remove` also need the proof of the vault key in `X-Vault-Access`.) |
   | `POST /api/:projectId/maintenance/prune` | Runs pruning now without waiting. |
   | `POST /api/:projectId/memory/reindex-vectors` | Embeds all memory/code map vectors again (`{"include_skipped": true}` also tries the ones left out of the budget). |
 

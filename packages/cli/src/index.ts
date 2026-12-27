@@ -80,6 +80,7 @@ import { laneRun, worktreeSteps } from "./project-guards.js";
 import { isPlainName, plainText, resumeText } from "./resume-text.js";
 import { deployBrain } from "./setup-deploy.js";
 import { needsPerson, speaker, weakenedBy } from "./test-gate.js";
+import { cmdVault, vaultHealth } from "./vault.js";
 import {
   getRepoRoot,
   GitCommandError,
@@ -2821,6 +2822,16 @@ async function cmdDoctor(flags: Record<string, string | boolean>): Promise<void>
     ));
   }
 
+  if (projectConfig && effectiveUrl && apiKey) {
+    try {
+      const client = new BrainClient({ baseUrl: effectiveUrl, projectId: projectConfig.projectId, apiKey });
+      const vault = await vaultHealth({ client, config: projectConfig, args: [], flags: {}, cwd });
+      if (vault) (vault.ok ? pass : warn)(say("Kasa", "Vault"), vault.text);
+    } catch {
+      // An older worker, or one that does not answer: said above.
+    }
+  }
+
   // 5b. Authenticated hook probe (#45): the exact path Claude Code's HTTP hooks call. A GET is used
   // so nothing is recorded: the worker checks the Bearer key first (401 when wrong) and only then
   // rejects the method (405), so 405 proves "reachable + key accepted" with no side effects.
@@ -3094,6 +3105,11 @@ Kullanım:
   trunkmates rules                       (ajanların önüne her oturumda kendiliğinden gelenler: kurallar, skill tanıtımları, kancalar; ne eskimiş, ne iki kez yazılmış, nasıl toparlanır)
   trunkmates rules --save | --compare    (toparlamadan önce kopya al; sonra neyin nereye taşındığını ve neyin hiçbir yerde kalmadığını gör)
   trunkmates trust <worker-url>          (ikinci bir beynin adresine anahtar gönderilmesine izin ver)
+  trunkmates vault                       (projenin şifre kasası: içindeki adlar, eksikler)
+  trunkmates vault run [--only AD,AD] -- <komut>   (komuta şifreleri verir, çıktısında gizler)
+  trunkmates vault set AD | --from .env [AD …] [--replace]
+  trunkmates vault pull [--to .env] [--only AD,AD] [--replace]   (eksikleri git'in yok saydığı bir dosyaya yazar)
+  trunkmates vault create | key [--show] | remove AD …
   trunkmates worktree <task-id> [--base <branch>]
   trunkmates status [--scope <path>]
   trunkmates handoff <task-id> [--goal <metin>] [--next <adım>] [--dead-end <not>] [--clear-patch] [--takeover] [--allow-secrets] [--profile <dir>]
@@ -3117,7 +3133,8 @@ Kullanım:
 
 Ortam Değişkenleri:
   BRAIN_API_KEY          Worker Bearer API anahtarı (zorunlu)
-  DASHBOARD_TOKEN        Proje sahibinin anahtarı (yalnız export/import/restore/delete)
+  BRAIN_VAULT_KEY        Kasanın anahtarı (bulut ortamında; bilgisayarda 'trunkmates vault key' kaydeder)
+  DASHBOARD_TOKEN        Proje sahibinin anahtarı (pano girişi, kasayı silme; komutlarda yalnız export/import/restore/delete)
   AGENT_BRAIN_URL        Worker URL (.agent-brain.json içindeki workerUrl değerini ezer)
   AGENT_BRAIN_SESSION_ID Oturum kimliği
   AGENT_BRAIN_LANG       tr | en: iletilerin dili (yoksa .agent-brain.json içindeki language, o da yoksa sistemin dili)
@@ -3136,6 +3153,11 @@ Usage:
   trunkmates rules                       what comes to agents by itself in every session: rules, descriptions of skills, hooks; what is out of date or stands there twice, and how to tidy up
   trunkmates rules --save | --compare    keep a copy before tidying up; afterwards see what moved where and what stands nowhere any more
   trunkmates trust <worker-url>          allow the key to be sent to a second brain of yours
+  trunkmates vault                       the project's vault: the names in it, and what is missing
+  trunkmates vault run [--only NAME,NAME] -- <command>     gives the secrets to a command and hides them in its output
+  trunkmates vault set NAME | --from .env [NAME ...] [--replace]
+  trunkmates vault pull [--to .env] [--only NAME,NAME] [--replace]     writes what is missing to a file git ignores
+  trunkmates vault create | key [--show] | remove NAME ...
   trunkmates worktree <task-id> [--base <branch>]
   trunkmates status [--scope <path>]
   trunkmates handoff <task-id> [--goal <text>] [--next <step>] [--dead-end <note>] [--clear-patch] [--takeover] [--allow-secrets]
@@ -3161,7 +3183,8 @@ Usage:
 
 Environment:
   BRAIN_API_KEY           key of your Worker (required)
-  DASHBOARD_TOKEN         the owner's key (export/import/restore/delete only)
+  BRAIN_VAULT_KEY         key of the vault (for cloud environments; on a computer 'trunkmates vault key' saves it)
+  DASHBOARD_TOKEN         the owner's key (for the dashboard and to delete a vault; of the commands, only export/import/restore/delete)
   AGENT_BRAIN_URL         Worker URL, instead of the one in .agent-brain.json
   AGENT_BRAIN_SESSION_ID  session id
   AGENT_BRAIN_LANG        tr | en: what Trunkmates speaks (else language in .agent-brain.json, else the system's language)
@@ -3175,7 +3198,7 @@ function printHelp(): void {
 const NON_REPO_COMMANDS = new Set(["setup", "help", "--help", "-h"]);
 
 async function main(): Promise<void> {
-  const { command, positionals, flags, problems } = parseArgs(process.argv.slice(2));
+  const { command, positionals, flags, rest, problems } = parseArgs(process.argv.slice(2));
   if (command === "--version" || command === "-v" || command === "version") {
     // The hook reads the second part: a command older than the hook leaves some of its work undone.
     console.log(`${(JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version} (hook ${HOOK_SCRIPT_VERSION})`);
@@ -3225,6 +3248,11 @@ async function main(): Promise<void> {
     case "rules":
       cmdRules(flags);
       break;
+    case "vault": {
+      const config = loadProjectConfig();
+      await cmdVault({ client: createClientFromEnv(config, flags), config, args: positionals, flags, command: rest, cwd: invocationCwd });
+      break;
+    }
     case "worktree":
       await cmdWorktree(positionals, flags);
       break;

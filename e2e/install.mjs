@@ -33,8 +33,8 @@ function computer(name, locale) {
 const said = [];
 const hear = (what, text) => (said.push([what, text]), text);
 const cliArgs = process.env.E2E_CLI ? [] : [CLI];
-function cli(pc, cwd, args, expected = 0) {
-  const r = spawnSync(process.env.E2E_CLI ?? process.execPath, [...cliArgs, ...args], { cwd, env: pc.env, encoding: "utf8", input: "", timeout: 180_000, shell: Boolean(process.env.E2E_CLI) && win });
+function cli(pc, cwd, args, expected = 0, input = "") {
+  const r = spawnSync(process.env.E2E_CLI ?? process.execPath, [...cliArgs, ...args], { cwd, env: pc.env, encoding: "utf8", input, timeout: 180_000, shell: Boolean(process.env.E2E_CLI) && win });
   const out = hear(args.join(" "), `${r.stdout}\n${r.stderr}`);
   assert.equal(r.status, expected, `trunkmates ${args.join(" ")} → ${r.status} ${r.error ?? ""}\n${out}`);
   return out;
@@ -365,6 +365,32 @@ try {
     await hook(one, dir, "StopFailure", D, { error: "rate_limit", last_assistant_message: "You've hit your limit" });
     await until("ilk turun yedeği", () => backups(taskOf(D)));
     assert.match(await hook(one, app, "SessionStart", B, { source: "resume" }), new RegExp(taskOf(D)), "yeni oturum yarım işi görür");
+  });
+
+  await step("kasadaki şifreyi öteki bilgisayar ve bulut kullanır, kimsenin çıktısında görünmez", async () => {
+    const value = ["sk", "e2e", "0123456789abcdef"].join("_");
+    cli(one, app, ["vault", "create"]);
+    cli(one, app, ["vault", "set", "PAY_KEY"], 0, value);
+    const [key] = Object.values(JSON.parse(fs.readFileSync(path.join(one.home, ".agent-brain/vault-keys.json"), "utf8")));
+    const use = ["vault", "run", "--", "node", "pay.mjs"];
+    const ready = (dir) => write(dir, "pay.mjs", "console.log('length', process.env.PAY_KEY?.length, process.env.PAY_KEY, process.env.BRAIN_VAULT_KEY);\n");
+
+    const other = path.join(two.home, "ilk proje");
+    ready(other);
+    assert.match(cli(two, other, use, 1), /trunkmates vault key/, "no key yet: it says how to get one");
+    cli(two, other, ["vault", "key"], 0, key);
+    assert.match(cli(two, other, use), new RegExp(`length ${value.length} \\[hidden: PAY_KEY\\] undefined`));
+
+    // A machine in the cloud: nothing on it but the repository and two variables of its environment.
+    const cloud = computer("bulut", "en_US.UTF-8");
+    Object.assign(cloud.env, { CLAUDE_CODE_REMOTE: "true", BRAIN_VAULT_KEY: key });
+    const there = path.join(cloud.home, "app");
+    git(cloud, cloud.home, "clone", "-q", origin, there);
+    ready(there);
+    assert.match(cli(cloud, there, use), /\[hidden: PAY_KEY\] undefined/);
+    assert.match(await hook(cloud, there, "SessionStart", "55555555-eeee-4eee-8eee-555555555555", { source: "startup" }), /PAY_KEY.*trunkmates vault run/);
+    for (const [what, text] of said) for (const secret of [value, key]) assert.ok(!text.includes(secret), `${what} shows a secret`);
+    fs.rmSync(path.join(other, "pay.mjs"));
   });
 
   await step("öteki komutlar gerçek beyinle çalışır", async () => {

@@ -7,7 +7,7 @@ import { type DeployEnd, type DeployStart, type PendingDeploy, beginDeploy, endD
 import { type TestRecordInput, getTestRecord, putTestRecord } from "./test-records.js";
 import { type Lesson, MAX_LESSON_FILES, forgetLessons, newLessons } from "./lessons.js";
 import { PROMPT_CANDIDATES, hasVectors, promptQuery, recordsForPrompt } from "./prompt-memory.js";
-import { BrainBackup } from "./backup.js";
+import { BrainVault } from "./vault.js";
 import type {
   AgentMessageRecord,
   BrainAlertsEnvelope,
@@ -74,7 +74,7 @@ const HOUSEKEEPING_MS = 60 * 60 * 1000;
 /** Files of the code map in a dashboard snapshot. */
 const MAP_EXCERPT_FILES = 40;
 
-export class ProjectBrainDO extends BrainBackup {
+export class ProjectBrainDO extends BrainVault {
   /** Everything waiting for this caller. Marks nothing. Dead ends only when `dead_end_limit` > 0. */
   async peekInbox(input: {
     projectId: string;

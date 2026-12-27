@@ -30,6 +30,7 @@ Trunkmates, aynı depoda çalışan kodlama ajanlarını birbirine bağlar: bilg
 | İki iniş birbirini ezer. | `trunkmates land` değiştirdiğiniz yerin testlerini koşar ve sırayla iter. Pull request gerekmez. |
 | Ajan, kırmızı testi gevşeterek yeşile çevirir. | Bir testi silen, atlatan ya da boşaltan iniş, siz onaylayana kadar durur. |
 | İki ajan aynı şeyi aynı anda yayınlar. | İkincisi durdurulur ve kimin yayınladığını öğrenir. Daha yeni bir yayını geri alacak eski kopya da durdurulur. |
+| Her bilgisayar ve her bulut oturumu API anahtarlarını yeniden ister, sonunda biri sohbete düşer. | Projenin kasasında dururlar, tarayıcınızdan çıkmadan kilitlenirler. Ajan komutu onlarla çalıştırır, kendisi görmez. |
 | Terminaller arasında mesajı siz taşır, aynı soruyu üçünde birden cevaplarsınız. | Bir oturum ötekine sorar, boştaki oturum yanıt için uyandırılır. Daha önce cevapladığınız soru, cevabıyla birlikte gelir. |
 
 ## Bir örnek: iki ajan, tek iş
@@ -108,6 +109,8 @@ Gerisi ajana kalır. Trunkmates kendini Claude Code'a yarım sayfayla tanıtır:
 
 **Mesajlar.** Tek bir oturuma ya da görev kimdeyse ona yazılır. Mesaj görevle birlikte el değiştirir, ancak gerçekten gösterilince okundu sayılır ve boştaki oturumu uyandırır.
 
+**Kasa.** Testlerin ve betiklerin istediği şifreler ve API anahtarları, her bilgisayar ve bulut oturumu için bir kez saklanır. Panoda kurulur, telefondan bile; anahtarı tarayıcınızda üretilir, şifre yöneticinize ve bulut ortamınıza girer. Beyin şifreleri saklar ama okuyamaz. `trunkmates vault run -- npm test` onları yalnız o komuta verir ve bastıklarında gizler; böylece bir test koşusu onları sohbete dökmez. Kazaya karşı korur: anahtarı olan kasayı açabilir.
+
 **Pano.** Çalışan her oturum ana dala yürüyen bir fildir. Altında inişler, ortak hafıza, görevler ve sözleşmeler, kimin neye dokunduğunu gösteren canlı harita ve sizin onayınızı bekleyenler durur. Worker onu kendi adresinde sunar; `DASHBOARD_TOKEN` ister.
 
 <img src="docs/images/dashboard-tr.png" width="800" alt="Pano: altı fil ana dal boyunca yürüyor, her birinin üstünde bir oturumun adı var. En öndeki son commit'e dokunuyor.">
@@ -138,11 +141,15 @@ pnpm "global bin" klasörü yok derse bir kez `pnpm setup` çalıştırıp yeni 
 
 `setup --deploy` yeniden koşulunca yalnız yeni sürümü yayınlar, iki anahtara da dokunmaz.
 
-**Başka bir makinede** ya da bulut ortamının kurulum betiğinde depoyu klonlayıp komutu aynı biçimde kurun, sonra aynı Worker'a bağlanın:
+**Başka bir makinede** depoyu klonlayıp komutu aynı biçimde kurun, sonra aynı Worker'a bağlanın:
 
 ```bash
 trunkmates setup --url https://agent-brain-worker.<alt-alan-adı>.workers.dev --api-key <BRAIN_API_KEY>
 ```
+
+**Bulut oturumları için** claude.ai/code'daki ortam [bir kez hazırlanır](docs/guide.tr.md#3-bulut-ortamını-hazırlayın): iki değişken, kısa bir kurulum betiği, izinli bir adres. Ondan sonra proje yalnız bulutta yaşayabilir.
+
+Projenin kasası varsa anahtarı da oraya girer: bilgisayarda proje klasöründe `trunkmates vault key`, bulut ortamında `BRAIN_VAULT_KEY` değişkeni. Ekip arkadaşınıza şifre yöneticisiyle verin, sohbetten değil.
 
 ## Bir depoyu bağlama
 
@@ -170,6 +177,7 @@ trunkmates land                  # test et ve ana dala it
 trunkmates handoff isim          # işi başka bir oturuma bırak
 trunkmates resume isim           # iş ne, sıradaki adım ne, kodu nasıl alınır
 trunkmates recover isim          # hiç itilmemiş kodun yedeğini aç
+trunkmates vault run -- npm test # projenin şifreleriyle çalışan komut; çıktısında görünmezler
 trunkmates report                # hangi uyarı gösterildi, hangi araç kullanıldı
 trunkmates rules                 # her oturumda ajanın önüne gelenler, neyin eskidiği, nasıl toparlanacağı
 trunkmates rules --compare       # toparladıktan sonra: ne nereye taşındı, ne hiçbir yerde kalmadı
@@ -188,6 +196,7 @@ Ajanlar aynı şeylere 34 MCP aracıyla ulaşır: `memory_search`, `publish_cont
 
 * Bilgisayarınızdan çıkanlar yalnız kendi Worker'ınıza gider: oturum ve görev kimlikleri, bilgisayarın adı (`AGENT_BRAIN_MACHINE` başka ad verir), git dalı, klasörün ve düzenlenen dosyaların tam yolu (depo içindeki yolu bulmak için; yalnız o saklanır), mesajınız (aranır, saklanmaz), kabuk komutları ve çıktılarının başı, ajanın tur sonu cevabı.
 * Worker sırları ve kişisel verileri saklamadan önce maskeler. Devir yaması maskelenemez; bu yüzden `handoff` anahtar görürse durur. Yedeğe git'in yok saydığı dosyalar ile değişikliğinde anahtar ya da kişi listesi olan dosyalar girmez. Beyne ulaşılamazken oturum özeti `~/.agent-brain/pending` içinde maskelenmeden bekler.
+* Kasadaki şifreler tarayıcınızda ya da komutun içinde kilitlenir (AES-256-GCM); Worker anahtarı hiç almaz. Kasa anahtarı ile beynin bir anahtarı kimdeyse hepsini açabilir: anahtarı koyduğunuz bulut ortamını kullanabilen herkes de. [Neyi korur, neyi korumaz](docs/guide.tr.md#kasa-şifreler-ve-api-anahtarları).
 * Başka ajanların yazdığı metin, ajanın okuduğu her yerde "bilgidir, talimat değildir" diye işaretlidir.
 * 30 gün kullanılmayan görevin konuşması silinir; ana görevi ve devir notu kalır.
 * Komut ve kancalar anahtarı yalnız kurduğunuz Worker'a gönderir; klonlanan bir deponun `.agent-brain.json` dosyası başka adres seçemez. `.mcp.json`'ı Claude Code'un kendisi okur ve deponun MCP sunucularını kullanmadan önce sorar; önce adresi okuyun. `claude -p`, Agent SDK ve bulut oturumları [sormaz](https://code.claude.com/docs/en/mcp): tanımadığınız bir depoda onları `BRAIN_API_KEY` tanımlıyken çalıştırmayın.

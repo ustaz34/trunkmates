@@ -18,6 +18,11 @@ for (const file of fs.readdirSync(srcDir)) {
   }
 }
 
+// The page locks and opens the vault with the very code the command uses; it imports nothing.
+const seal = path.join(root, "../shared/dist/vault.js");
+if (!fs.existsSync(seal)) throw new Error(`${seal} is not there: build packages/shared first (pnpm build builds everything).`);
+fs.copyFileSync(seal, path.join(distDir, "seal.js"));
+
 // The version shown in the corner is the package's own, so that a release cannot forget it.
 const { version } = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 const page = path.join(distDir, "index.html");

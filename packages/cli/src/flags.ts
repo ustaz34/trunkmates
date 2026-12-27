@@ -15,6 +15,7 @@ export const KOMUT_BAYRAKLARI: Readonly<Record<string, readonly string[]>> = {
   trust: [],
   doctor: ["api-key", "url"],
   rules: ["save", "compare"],
+  vault: ["from", "replace", "only", "to", "show"],
   worktree: ["base"],
   status: ["scope"],
   report: ["days", "json"],
@@ -40,17 +41,22 @@ export const KOMUT_BAYRAKLARI: Readonly<Record<string, readonly string[]>> = {
 /** Flags without a value: the word after one is an argument of its own (`publish-skeleton --skip-typecheck id a.ts`). */
 const NO_VALUE = new Set([
   "yes", "y", "help", "json", "version", "deploy", "no-persist-key", "skip-migrate", "redetect-lanes", "redetect-flows", "open-http-hooks", "remove", "no-starter", "save", "compare",
-  "no-commit", "no-push", "clear-patch", "takeover", "allow-secrets", "apply-patch", "dry-run", "fresh-baseline", "all-tests", "accept-test-change", "full", "since-brain", "skip-typecheck"
+  "no-commit", "no-push", "clear-patch", "takeover", "allow-secrets", "apply-patch", "dry-run", "fresh-baseline", "all-tests", "accept-test-change", "full", "since-brain", "skip-typecheck", "replace", "show"
 ]);
 /** `--from-beyin` alone means the default folder. */
 const VALUE_OPTIONAL = new Set(["from-beyin"]);
 /** How many arguments a command takes; one more is a slip of the pen, not something to skip. */
-const MAX_ARGS: Readonly<Record<string, number>> = { trust: 1, worktree: 1, handoff: 1, resume: 1, recover: 2, "publish-skeleton": Infinity, export: 1, import: 1, delete: 2 };
+const MAX_ARGS: Readonly<Record<string, number>> = { trust: 1, vault: Infinity, worktree: 1, handoff: 1, resume: 1, recover: 2, "publish-skeleton": Infinity, export: 1, import: 1, delete: 2 };
 
 export interface ParsedArgs {
   command: string;
   positionals: string[];
   flags: Record<string, string | boolean>;
+  /**
+   * The command of `vault run -- npm test`, word for word: its flags are not ours. The `--` may be missing:
+   * PowerShell takes it for its own before a command that npm installed.
+   */
+  rest?: string[];
   /** What could not be read as meant. The command must not run: `land -dry-run` once landed for real. */
   problems: string[];
 }
@@ -60,8 +66,19 @@ export function parseArgs(argv: string[]): ParsedArgs {
   const positionals: string[] = [];
   const flags: Record<string, string | boolean> = {};
   const problems: string[] = [];
+  let rest: string[] | undefined;
+  // What is mistyped after `vault` may be a secret: it is not said again.
+  const quiet = command === "vault";
   for (let i = 1; i < argv.length; i++) {
     const token = argv[i]!;
+    if (token === "--" && command === "vault") {
+      rest = argv.slice(i + 1);
+      break;
+    }
+    if (command === "vault" && positionals[0] === "run" && !token.startsWith("-")) {
+      rest = argv.slice(i);
+      break;
+    }
     if (token === "-h") flags.help = true;
     else if (token === "-y") flags.yes = true;
     else if (token.startsWith("--") && token.length > 2) {
@@ -71,7 +88,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
       if (NO_VALUE.has(key)) {
         const value = eq > 2 ? token.slice(eq + 1) : "true";
         if (value === "true") flags[key] = true;
-        else if (value !== "false") problems.push(say(`--${key} değer almaz ('${value}')`, `--${key} takes no value ('${value}')`));
+        else if (value !== "false") problems.push(quiet ? say(`--${key} değer almaz`, `--${key} takes no value`) : say(`--${key} değer almaz ('${value}')`, `--${key} takes no value ('${value}')`));
       } else if (eq > 2) flags[key] = token.slice(eq + 1);
       else if (next && !next.startsWith("--")) {
         flags[key] = next;
@@ -85,7 +102,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
       }
     } else if (token.startsWith("-")) {
       const word = token.replace(/^-+/, "");
-      problems.push(say(
+      problems.push(quiet ? say("'-' ile başlayan bir sözcük anlaşılmadı", "a word that begins with '-' was not understood") : say(
         `'${token}' anlaşılmadı${word ? `; '--${word}' mi demek istediniz?` : ""}`,
         `'${token}' was not understood${word ? `; did you mean '--${word}'?` : ""}`
       ));
@@ -95,7 +112,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     `'${command}' şu fazladan sözcüğü almaz: '${extra}'`,
     `'${command}' does not take this extra word: '${extra}'`
   ));
-  return { command, positionals, flags, problems };
+  return { command, positionals, flags, ...(rest ? { rest } : {}), problems };
 }
 
 /** Yardım istendi mi: `--help`, `-h` ya da komut adı olarak `help`. */
@@ -113,6 +130,10 @@ export function bilinmeyenBayraklar(command: string, flags: Record<string, unkno
 
 export function bilinmeyenBayrakMesaji(command: string, bilinmeyen: readonly string[]): string {
   const izinli = [...(KOMUT_BAYRAKLARI[command] ?? []), ...ORTAK_BAYRAKLAR].map((k) => `--${k}`).join(", ");
+  if (command === "vault") return say(
+    `'vault' verilen bir bayrağı tanımıyor (bir şifre olabilir, burada yazılmaz). Hiçbir işlem yapılmadı. Geçerli bayraklar: ${izinli}. Yardım: trunkmates --help`,
+    `'vault' does not know a flag it was given (it may be a secret, so it is not said again). Nothing was done. Valid flags: ${izinli}. Help: trunkmates --help`
+  );
   return say(
     `'${command}' bu bayrakları tanımıyor: ${bilinmeyen.join(", ")}. Hiçbir işlem yapılmadı. Geçerli bayraklar: ${izinli}. Yardım: trunkmates --help`,
     `'${command}' does not know these flags: ${bilinmeyen.join(", ")}. Nothing was done. Valid flags: ${izinli}. Help: trunkmates --help`

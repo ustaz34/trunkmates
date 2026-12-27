@@ -1,4 +1,4 @@
-import { say } from "@agent-brain/shared";
+import { plural, say } from "@agent-brain/shared";
 import { rebuildLexicalIndexes } from "../memory/lexical.js";
 import { BrainLanding } from "./landing.js";
 import { enqueueVectorDeletions } from "../memory/vector-queue.js";
@@ -132,12 +132,12 @@ export class BrainBackup extends BrainLanding {
     const sql = this.ctx.storage.sql;
     if (this.getMeta("import_id") !== input.import_id) {
       const own = sql
-        .exec<{ n: number }>("SELECT (SELECT COUNT(*) FROM memory_items) + (SELECT COUNT(*) FROM tasks WHERE auto_session = 0) AS n")
+        .exec<{ n: number }>("SELECT (SELECT COUNT(*) FROM memory_items) + (SELECT COUNT(*) FROM tasks WHERE auto_session = 0) + (SELECT COUNT(*) FROM vault) AS n")
         .one().n;
       if (own > 0) {
         return { ok: false, code: "not_empty", error: say(
-          `'${projectId}' beyninde ${own} hafıza ve görev kaydı var; yedek yalnız boş bir projeye alınır.`,
-          `The brain of '${projectId}' holds ${own} memories and tasks; a backup goes only into an empty project.`
+          `'${projectId}' beyninde ${own} kayıt var (hafıza, görev, kasa); yedek yalnız boş bir projeye alınır.`,
+          `The brain of '${projectId}' holds ${plural(own, "record")} (memories, tasks, a vault); a backup goes only into an empty project.`
         ) };
       }
       this.setMeta("import_id", input.import_id);

@@ -1,4 +1,4 @@
-import { LANG_HEADER, lang, say } from "@agent-brain/shared";
+import { LANG_HEADER, VAULT_ACCESS_HEADER, lang, say } from "@agent-brain/shared";
 import type { UsageAnswer } from "./usage-report.js";
 import type { FileInterfaceChange } from "./api-diff.js";
 import type { BrokenCheck } from "./release-checks.js";
@@ -85,11 +85,41 @@ export class BrainClient {
     return this.request("DELETE", `project?confirm=${encodeURIComponent(this.projectId)}`);
   }
 
+  /** Null: the project has no vault. */
+  async getVault(): Promise<{ salt: string; items: Array<{ name: string; updated_at: number; changed_by: string | null }> } | null> {
+    try {
+      return (await this.request<{ vault: { salt: string; items: Array<{ name: string; updated_at: number; changed_by: string | null }> } | null }>("GET", "vault")).vault;
+    } catch (err) {
+      if (err instanceof AgentBrainApiError && err.status === 404) throw new AgentBrainApiError(say(
+        "Beyin kasayı tanımıyor; sürümü bu komuttan eski. Proje sahibi 'trunkmates setup --deploy' ile yeniler.",
+        "The brain does not know the vault; it is older than this command. The project's owner updates it with 'trunkmates setup --deploy'."
+      ), 404);
+      throw err;
+    }
+  }
+
+  createVault(input: { salt: string; access: string }): Promise<{ ok: true }> {
+    return this.request("POST", "vault", input);
+  }
+
+  /** The values as they are kept: sealed. `access` shows that the caller has the key (openVault). */
+  async sealedValues(access: string): Promise<Array<{ name: string; sealed: string }>> {
+    return (await this.request<{ items: Array<{ name: string; sealed: string }> }>("GET", "vault/values", undefined, { headers: { [VAULT_ACCESS_HEADER]: access } })).items;
+  }
+
+  putVaultItems(access: string, input: { items: Array<{ name: string; sealed: string }>; replace?: boolean; by?: string }): Promise<{ saved: string[] }> {
+    return this.request("PUT", "vault/items", input, { headers: { [VAULT_ACCESS_HEADER]: access } });
+  }
+
+  removeVaultItems(access: string, names: string[]): Promise<{ removed: string[] }> {
+    return this.request("POST", "vault/remove", { names }, { headers: { [VAULT_ACCESS_HEADER]: access } });
+  }
+
   private async request<T>(
     method: string,
     path: string,
     body?: unknown,
-    options: { timeoutMs?: number } = {}
+    options: { timeoutMs?: number; headers?: Record<string, string> } = {}
   ): Promise<T> {
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const url = `${this.baseUrl}/api/${encodeURIComponent(this.projectId)}/${path.replace(/^\/+/, "")}`;
@@ -101,7 +131,8 @@ export class BrainClient {
         headers: {
           Authorization: `Bearer ${this.apiKey}`,
           [LANG_HEADER]: lang(),
-          ...(body !== undefined ? { "Content-Type": "application/json" } : {})
+          ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+          ...options.headers
         },
         body: body !== undefined ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(timeoutMs)

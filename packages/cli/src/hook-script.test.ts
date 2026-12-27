@@ -582,6 +582,40 @@ describe("hook script: missing environment check (session start)", () => {
     assert.match(JSON.parse(noKey.stdout).hookSpecificOutput.additionalContext, /BRAIN_API_KEY[\s\S]*PAYMENT_KEY/);
   });
 
+  it("does not call missing what the vault holds, and names the one thing that is missing when its key is", async () => {
+    await withServer(
+      () => ({ vault_names: ["PAYMENT_KEY", "SEARCH_TOKEN", "MAP_TOKEN"], hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "ok" } }),
+      async (url) => {
+        const repo = setupRepo(url);
+        writeEnvSetup(repo);
+        const mcp = JSON.parse(fs.readFileSync(path.join(repo, ".mcp.json"), "utf8")) as { mcpServers: Record<string, unknown> };
+        mcp.mcpServers.maps = { command: "node", args: ["maps.js"], env: { MAP_TOKEN: "${MAP_TOKEN}" } };
+        fs.writeFileSync(path.join(repo, ".mcp.json"), JSON.stringify(mcp));
+        const own = path.join(repo + "-home", ".agent-brain");
+        const note = async (env: Record<string, string>) => {
+          const r = await runHook(repo, "session-start", { session_id: "s1", cwd: repo }, { SET_IN_PROCESS: "1", BRAIN_VAULT_KEY: "", ...env });
+          return (JSON.parse(r.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+        };
+        const cloud = { CLAUDE_CODE_REMOTE: "true" };
+        const withKey = await note({ ...cloud, BRAIN_VAULT_KEY: "abv_x" });
+        assert.doesNotMatch(withKey, /PAYMENT_KEY/);
+        assert.match(withKey, /SEARCH_TOKEN \(MCP: search, kasada var, ama MCP sunucusu/, "an MCP server reads its environment when it starts; the vault does not reach it");
+        assert.doesNotMatch(withKey, /SEARCH_TOKEN \([^)]*vault run/, "nothing is started for a server at an address");
+        assert.match(withKey, /MAP_TOKEN \(MCP: maps, [^)]*\.mcp\.json[^)]*trunkmates vault run --only MAP_TOKEN --/, "a server that is started here can be started with the vault");
+        const without = await note(cloud);
+        assert.match(without, /PAYMENT_KEY[^.]*\. [^.]*BRAIN_VAULT_KEY[^.]*bulut ortamının/);
+        assert.match(withKey, /panodaki Kasa; ortamda BRAIN_VAULT_KEY ister/, "putting a value there is not enough for a session without the key");
+        assert.doesNotMatch(without, /eksik ortam değişkeni: [^|.]*PAYMENT_KEY/);
+        assert.match(await note({}), /PAYMENT_KEY[^.]*\. [^.]*trunkmates vault key/);
+        fs.mkdirSync(own, { recursive: true });
+        fs.writeFileSync(path.join(own, "vault-keys.json"), JSON.stringify({ "another 00": "abv_x" }));
+        assert.match(await note({}), /trunkmates vault key/);
+        fs.writeFileSync(path.join(own, "vault-keys.json"), JSON.stringify({ "demo 00": "abv_x" }));
+        assert.doesNotMatch(await note({}), /PAYMENT_KEY|trunkmates vault key/);
+      }
+    );
+  });
+
   it("prints nothing extra when everything is set, and only checks at session start", async () => {
     await withServer(
       () => ({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "ok" } }),
@@ -852,7 +886,7 @@ describe("a brain that answers but failed", () => {
     // The brain tells sessions with an older script to update. Changed the script? Raise
     // HOOK_SCRIPT_VERSION (shared/src/types.ts) and put the new hash here.
     const hash = createHash("sha256").update(AGENT_BRAIN_HOOK_SCRIPT.replace(/hook_version = \d+/, "")).digest("hex").slice(0, 16);
-    assert.deepEqual([HOOK_SCRIPT_VERSION, hash], [21, "f5bd8cb36f0fa0a8"]);
+    assert.deepEqual([HOOK_SCRIPT_VERSION, hash], [22, "0300aff17b5e9857"]);
   });
 });
 

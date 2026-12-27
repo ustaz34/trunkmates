@@ -518,6 +518,15 @@ export const SCHEMA_MIGRATIONS: SchemaMigration[] = [
       // Only the types of this contract land (publish-skeleton): the work they are for goes on.
       ensureCol("landing_queue", "skeleton_of", "TEXT");
     }
+  },
+  {
+    version: 39,
+    name: "vault",
+    up: ({ sql }) => {
+      // Only sealed text: neither a value nor the key ever comes here (see ./vault.ts).
+      sql.exec("CREATE TABLE IF NOT EXISTS vault (id INTEGER PRIMARY KEY CHECK (id = 1), salt TEXT NOT NULL, access_sha256 TEXT NOT NULL, created_at INTEGER NOT NULL)");
+      sql.exec("CREATE TABLE IF NOT EXISTS vault_items (name TEXT PRIMARY KEY, sealed TEXT NOT NULL, changed_by TEXT, updated_at INTEGER NOT NULL)");
+    }
   }
 ];
 

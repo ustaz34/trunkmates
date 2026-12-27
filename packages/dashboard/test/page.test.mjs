@@ -16,4 +16,8 @@ test("the built page shows the version of the package and has every file it asks
   const asked = [...page.matchAll(/(?:src|href)="\/([^"#?]+)"/g)].map((m) => m[1]);
   assert.ok(asked.includes("mark.svg"));
   for (const f of asked) assert.ok(fs.existsSync(path.join(root, "dist", f)), f);
+  for (const script of fs.readdirSync(path.join(root, "dist")).filter((f) => f.endsWith(".js"))) {
+    const source = fs.readFileSync(path.join(root, "dist", script), "utf8");
+    for (const [, from] of source.matchAll(/^(?:import|export)\b[^;]*?\bfrom "([^"]+)"/gm)) assert.ok(fs.existsSync(path.join(root, "dist", from)), `${script} imports ${from}`);
+  }
 });

@@ -24,6 +24,7 @@ import { type Inbox, type InboxAck } from "../brain/inbox.js";
 import { type DeployEnd, DEPLOY_MEMORY_DAYS, readDeploys, readSha } from "../brain/deploys.js";
 import { DAY_MS } from "../brain/retention.js";
 import type { Lesson } from "../brain/lessons.js";
+import { vaultNote } from "../brain/vault.js";
 import { type AskedBefore, readAnswers, readQuestions } from "../brain/questions.js";
 import { brainOf } from "../language.js";
 import type { Env } from "../env.js";
@@ -620,6 +621,9 @@ async function dispatchHook(
         )
       );
     }
+    // A subagent has its parent's brief, and whoever runs the command needs the key, not the names.
+    const vaultNames = subagent ? [] : await stub.vaultNames({ projectId });
+    if (vaultNames.length > 0) contextLines.push(vaultNote(vaultNames));
     if (reg.radar.latest_main_sha && !subagent) {
       contextLines.push(`${say("Son main SHA", "Latest main SHA")}: ${reg.radar.latest_main_sha.slice(0, 8)}`);
     }
@@ -752,6 +756,7 @@ async function dispatchHook(
       task_id: reg.session.task_id ?? null,
       radar: reg.radar,
       recent_decisions: reg.recent_decisions,
+      ...(vaultNames.length > 0 ? { vault_names: vaultNames } : {}),
       ...(await ackPart(ack)),
       ...contextOutput(hookAction, additionalContext)
     });

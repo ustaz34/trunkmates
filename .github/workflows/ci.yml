@@ -37,6 +37,9 @@ jobs:
       - name: Install the command with the pinned pnpm
         run: pnpm run install:local && trunkmates --help
 
+      - name: Install the command as the guide says for a cloud environment
+        run: cd packages/cli && npm link && "$(npm prefix -g)/bin/trunkmates" --help
+
   # A new person's first day on each system: setup, init, two sessions, a landing, a limit, a second computer.
   first-day:
     strategy:

@@ -2,6 +2,8 @@ import { drawHerd } from "./herd.js";
 import { backoffDelayMs, createCoalescedRunner, shouldReconnect } from "./live.js";
 import { detailView, drawGraph, graphOf } from "./map.js";
 import { brainLine, proposalPrompt, sha256Hex } from "./review.js";
+import { VAULT_ACCESS_HEADER, VAULT_KEY_ENV, VAULT_MAX_VALUE_BYTES, isVaultKey, newVaultKey, newVaultSalt, openVault, parseEnv, vaultRefuses } from "./seal.js";
+import { firstLine, keyView, listView, sideView, stateOf } from "./vault.js";
 import * as views from "./views.js";
 import { LANGUAGE_NAMES, keepLang, locale, pageLang, say, translatePage } from "./words.js";
 
@@ -22,7 +24,7 @@ translatePage(document);
 
 const creds = () => ({ projectId: $("project-input").value.trim(), token: $("token-input").value.trim() });
 
-async function api(method, path, body) {
+async function api(method, path, body, headers = {}) {
   const { projectId, token } = creds();
   if (!projectId || !token) throw new Error(say("Önce bir projeye bağlanın.", "Connect to a project first."));
   const res = await fetch(`/api/${encodeURIComponent(projectId)}/${path}`, {
@@ -30,7 +32,8 @@ async function api(method, path, body) {
     headers: {
       Authorization: `Bearer ${token}`,
       "X-Agent-Brain-Lang": pageLang(),
-      ...(body !== undefined ? { "Content-Type": "application/json" } : {})
+      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...headers
     },
     body: body !== undefined ? JSON.stringify(body) : undefined
   });
@@ -51,7 +54,8 @@ function notice(text, bad = false) {
 const failed = (err) => notice(err.message, true);
 /** Runs what a button is for; what goes wrong is said on the page. */
 const act = (run) => async (event) => {
-  event.preventDefault();
+  // A form is not sent away. A click is left alone: stopped here, the button that sends a form would send nothing.
+  if (event.type === "submit") event.preventDefault();
   try {
     await run(event);
   } catch (err) {
@@ -155,7 +159,9 @@ document.querySelector("[role=tablist]").addEventListener("click", (e) => {
     tab.setAttribute("aria-selected", String(tab === chosen));
     $(`tab-${tab.dataset.tab}`).hidden = tab !== chosen;
   }
+  chosen.scrollIntoView({ block: "nearest", inline: "nearest" });
   drawScene();
+  if (chosen.dataset.tab === "vault") loadVault().catch(failed);
 });
 
 $("herd-svg").addEventListener("click", (e) => {
@@ -239,8 +245,10 @@ function connect({ manual = true } = {}) {
       connection(true, say("canlı", "live"));
       render(msg.data);
       if (!$("connect-form").hidden) askForConnection(false);
+      loadVault().catch(failed);
     } else if (msg.type === "STATE_CHANGED" || msg.type === "EVENT") {
-      refreshSoon();
+      if (msg.reason === "vault_changed") loadVault().catch(failed);
+      else refreshSoon();
     }
   });
   sock.addEventListener("close", (ev) => {
@@ -270,7 +278,7 @@ $("connect-close-btn").addEventListener("click", () => askForConnection(false));
 
 $("refresh-btn").addEventListener("click", act(() => {
   searchResults = null;
-  return refresh();
+  return Promise.all([refresh(), loadVault()]);
 }));
 
 $("memory-form").addEventListener("submit", act(async () => {
@@ -342,6 +350,167 @@ $("extensions").addEventListener("click", act(async (e) => {
     });
   } finally {
     await refresh();
+  }
+}));
+
+// --- The vault ---------------------------------------------------------------------------------------
+
+/** As the brain told it: null when there is none, undefined before it was asked. */
+let vault;
+/** The opened vault: this tab has the key. */
+let opened = null;
+let needed = [];
+let sideShown = "";
+
+/** A reload keeps it, closing the tab does not. */
+const keySlot = () => `trunkmates_vault_key ${creds().projectId} ${vault?.salt}`;
+
+async function loadVault() {
+  const [answer, settings] = await Promise.all([api("GET", "vault"), api("GET", "config")]);
+  if (answer.vault?.salt !== vault?.salt) opened = null;
+  vault = answer.vault;
+  needed = (settings.config?.requiredEnv ?? []).map((e) => (typeof e === "string" ? e : e.name));
+  const kept = vault && !opened ? sessionStorage.getItem(keySlot()) : null;
+  if (kept) opened = await openVault(kept, vault.salt);
+  drawVault();
+}
+
+function drawVault() {
+  const state = stateOf(vault, opened);
+  $("nav-vault").textContent = vault?.items.length || "";
+  $("vault-list").innerHTML = listView(vault, state, needed);
+  // What somebody is typing in there must survive the news from the brain.
+  if (state !== sideShown) $("vault-side").innerHTML = sideView(state);
+  sideShown = state;
+}
+
+const withKey = (method, path, body) => api(method, path, body, { [VAULT_ACCESS_HEADER]: opened.access });
+
+/** A browser lets a page copy only while the click is fresh: it gets the promise, not the text it will be. */
+const copy = (text) => navigator.clipboard.write([new ClipboardItem({ "text/plain": Promise.resolve(text).then((t) => new Blob([t], { type: "text/plain" })) })]);
+
+async function unlock(key) {
+  const candidate = await openVault(key, vault.salt);
+  await api("GET", "vault/values", undefined, { [VAULT_ACCESS_HEADER]: candidate.access }); // the wrong key is told here
+  opened = candidate;
+  sessionStorage.setItem(keySlot(), key);
+}
+
+async function putIn(secrets) {
+  const known = new Set(vault.items.map((i) => i.name));
+  const there = secrets.some((s) => known.has(s.name)) ? (await withKey("GET", "vault/values")).items : [];
+  const now = new Map(await Promise.all(there.map(async ({ name, sealed }) => [name, await opened.open(name, sealed).catch(() => null)])));
+  const changed = secrets.filter((s) => now.get(s.name) !== s.value);
+  const over = changed.map((s) => s.name).filter((n) => known.has(n));
+  if (over.length && !confirm(say(`Kasada zaten var: ${over.join(", ")}. Değerleri değişsin mi?`, `Already in the vault: ${over.join(", ")}. Replace their values?`))) return false;
+  for (const { name, value } of changed) {
+    if (new TextEncoder().encode(value).length > VAULT_MAX_VALUE_BYTES) throw new Error(say(`${name}: değer çok büyük (en çok ${VAULT_MAX_VALUE_BYTES / 1024} KB).`, `${name}: the value is too large (${VAULT_MAX_VALUE_BYTES / 1024} KB at most).`));
+  }
+  const items = await Promise.all(changed.map(async ({ name, value }) => ({ name, sealed: await opened.seal(name, value) })));
+  if (items.length) await withKey("PUT", "vault/items", { items, by: "dashboard", ...(over.length ? { replace: true } : {}) });
+  await loadVault();
+  notice(say(`Kasada: ${secrets.map((s) => s.name).join(", ")}. Yeni bir oturum bunu hemen görür.`, `In the vault: ${secrets.map((s) => s.name).join(", ")}. A new session sees it at once.`));
+  return true;
+}
+
+/** What a pasted file holds, and what of it does not go into the vault. */
+function readEnv(text) {
+  const all = parseEnv(text);
+  const takes = (s) => s.value !== "" && !vaultRefuses(s.name);
+  return { found: all.filter(takes), left: all.filter((s) => !takes(s)).map((s) => s.name) };
+}
+
+/** A reload while somebody is in their password manager must not lose the key: it is read from the tab, not from memory. */
+const tabKey = () => sessionStorage.getItem(keySlot());
+const VAULT_ACTIONS = {
+  async create() {
+    const key = newVaultKey();
+    const salt = newVaultSalt();
+    const made = await openVault(key, salt);
+    await api("POST", "vault", { salt, access: made.access });
+    $("vault-new").innerHTML = keyView(key);
+    $("vault-new").hidden = false;
+    vault = { salt, items: [] };
+    opened = made;
+    sessionStorage.setItem(keySlot(), key);
+    await loadVault();
+    $("vault-new").scrollIntoView({ block: "center", behavior: "smooth" });
+  },
+  async "copy-key"() {
+    await copy(tabKey());
+    notice(say("Anahtar kopyalandı.", "The key was copied."));
+  },
+  async "copy-line"() {
+    await copy(`${VAULT_KEY_ENV}=${tabKey()}`);
+    notice(say("Satır kopyalandı.", "The line was copied."));
+  },
+  kept() {
+    $("vault-new").innerHTML = "";
+    $("vault-new").hidden = true;
+  },
+  lock() {
+    if (!$("vault-new").hidden && !confirm(say("Anahtarı şifre yöneticinize koydunuz mu? Kilitleyince bu sekmeden de silinir ve kimse geri getiremez.", "Is the key in your password manager? Locking takes it out of this tab too, and nobody can bring it back."))) return;
+    VAULT_ACTIONS.kept();
+    sessionStorage.removeItem(keySlot());
+    opened = null;
+    drawVault();
+  },
+  name(name) {
+    $("secret-name").value = name;
+    $("secret-value").focus();
+  },
+  replace(name) {
+    VAULT_ACTIONS.name(name);
+  },
+  async copy(name) {
+    await copy(withKey("GET", "vault/values").then(({ items }) => opened.open(name, items.find((i) => i.name === name).sealed)));
+    notice(say(`${name} kopyalandı.`, `${name} was copied.`));
+  },
+  async remove(name) {
+    if (!confirm(say(`${name} kasadan silinsin mi?`, `Remove ${name} from the vault?`))) return;
+    await withKey("POST", "vault/remove", { names: [name] });
+    await loadVault();
+  },
+  async delete() {
+    const n = vault.items.length;
+    if (!confirm(say(`Kasa ve içindeki ${n} şifre silinsin mi? Anahtarı bundan sonra hiçbir işe yaramaz.`, `Delete the vault and the ${n} ${n === 1 ? "secret" : "secrets"} in it? Its key opens nothing any more.`))) return;
+    await api("DELETE", "vault");
+    sessionStorage.removeItem(keySlot());
+    VAULT_ACTIONS.kept();
+    await loadVault();
+  }
+};
+
+$("tab-vault").addEventListener("click", act(async (e) => {
+  const button = e.target.closest("[data-vault]");
+  if (button) await VAULT_ACTIONS[button.dataset.vault](button.dataset.name);
+}));
+
+$("tab-vault").addEventListener("input", (e) => {
+  if (e.target.id !== "env-text") return;
+  const { found, left } = readEnv(e.target.value);
+  $("env-found").textContent = firstLine(found, left);
+});
+
+$("tab-vault").addEventListener("submit", act(async (e) => {
+  if (e.target.id === "vault-open") {
+    const key = $("vault-key-input").value.trim();
+    if (!isVaultKey(key)) throw new Error(say("Bu bir kasa anahtarı değil: abv_ ile başlar ve 68 karakterdir.", "This is not a vault key: it begins with abv_ and has 68 characters."));
+    await unlock(key);
+    drawVault();
+  } else if (e.target.id === "secret-form") {
+    const name = $("secret-name").value.trim();
+    const why = vaultRefuses(name);
+    if (why) throw new Error(why === "own_key" ? say(`${name} beynin kendi anahtarıdır, kasaya konmaz.`, `${name} is a key of the brain itself and does not go into the vault.`) : say("Ad yalnız harf, rakam ve _ içerebilir, rakamla başlayamaz.", "A name has only letters, digits and _, and does not start with a digit."));
+    // A line break at the end comes from copying, not from the secret.
+    if (await putIn([{ name, value: $("secret-value").value.replace(/\r?\n$/, "") }])) e.target.reset();
+  } else if (e.target.id === "env-form") {
+    const { found, left } = readEnv($("env-text").value);
+    if (!found.length) throw new Error(firstLine(found, left));
+    if (await putIn(found)) {
+      e.target.reset();
+      $("env-found").textContent = firstLine([], []);
+    }
   }
 }));
 

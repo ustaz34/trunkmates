@@ -4,7 +4,7 @@
 
 Her özelliğin, ayarın ve kapatma anahtarının anlatımı. Kısa tanıtım ve kurulum ana sayfadadır. Dosya, MCP sunucusu, Worker ve ortam değişkeni adları `agent-brain` olarak kaldı; `agent-brain` komutu da `trunkmates` ile aynı işi yapar.
 
-**İçindekiler:** [Kurulum](#kurulum) · [Günlük iş akışı](#günlük-iş-akışı) · [Ajan neyi, ne zaman görür](#ajan-neyi-ne-zaman-görür) · [Ortak hafıza](#ortak-hafıza) · [Birlikte çalışma ve sözleşmeler](#birlikte-çalışma-ve-sözleşmeler) · [Mesajlar ve uyandırma](#mesajlar-ve-uyandırma) · [Ana dala iniş](#ana-dala-iniş) · [İş kaybolmaz](#iş-kaybolmaz-devir-ve-kod-yedeği) · [Yayın](#yayın) · [Kod haritası](#kod-haritası) · [Pano ve rapor](#pano-ve-rapor) · [Ajanların eklediği kurallar](#ajanların-eklediği-kurallar) · [Kapatma anahtarları](#kapatma-anahtarları) · [Güvenlik](#güvenlik-notları) · [Yedek ve silme](#yedek-geri-dönüş-ve-silme) · [Bakım](#vectorize-şema-ve-bakım) · [Plan ve sınırlar](#cloudflare-planı-ve-sınırlar)
+**İçindekiler:** [Kurulum](#kurulum) · [Günlük iş akışı](#günlük-i%CC%87ş-akışı) · [Ajan neyi, ne zaman görür](#ajan-neyi-ne-zaman-görür) · [Ortak hafıza](#ortak-hafıza) · [Birlikte çalışma ve sözleşmeler](#birlikte-çalışma-ve-sözleşmeler) · [Mesajlar ve uyandırma](#mesajlar-ve-uyandırma) · [Ana dala iniş](#ana-dala-iniş) · [İş kaybolmaz](#i%CC%87ş-kaybolmaz-devir-ve-kod-yedeği) · [Kasa](#kasa-şifreler-ve-api-anahtarları) · [Yayın](#yayın) · [Kod haritası](#kod-haritası) · [Pano ve rapor](#pano-ve-rapor) · [Ajanların eklediği kurallar](#ajanların-eklediği-kurallar) · [Kapatma anahtarları](#kapatma-anahtarları) · [Güvenlik](#güvenlik-notları) · [Yedek ve silme](#yedek-geri-dönüş-ve-silme) · [Bakım](#vectorize-şema-ve-bakım) · [Plan ve sınırlar](#cloudflare-planı-ve-sınırlar)
 
 ## Mimari Diyagram
 
@@ -55,7 +55,7 @@ pnpm install
 pnpm run install:local     # pnpm "global bin" klasörü yok derse bir kez: pnpm setup, sonra yeni terminal
 ```
 
-Her bilgisayarda ve bulut ortamının kurulum betiğinde ayrı kurulur: komut yoksa kod yedeği alınmaz, iniş yapılamaz (oturum açılışında söylenir). Güncellemek için bu klasörde `git pull` ve yeniden `pnpm run install:local`.
+Her bilgisayarda ve [bulut ortamının kurulum betiğinde](#3-bulut-ortamını-hazırlayın) ayrı kurulur: komut yoksa kod yedeği alınmaz, iniş yapılamaz (oturum açılışında söylenir). Güncellemek için bu klasörde `git pull` ve yeniden `pnpm run install:local`.
 
 Ardından tek komutla hem Cloudflare altyapısını kurup deploy edin hem de global kullanıcı profilinizi (`~/.agent-brain/config.json`) ve kalıcı `BRAIN_API_KEY` ortam değişkeninizi tanımlayın:
 
@@ -107,7 +107,25 @@ Kurulumla ilgili öteki bayraklar:
 * `trunkmates setup --no-persist-key`: anahtarı diske yazmaz (yukarıya bakın).
 * `trunkmates index --chunk-files <n>` ve `trunkmates land --chunk-files <n>`: kod grafı `POST /graph/sync`'e dosya bütünlüğü korunarak parça parça, yeniden denemeli gönderilir (varsayılan parça boyutu CLI'da; büyük ilk taramada yarıda kalan iş `index` yeniden çalıştırılınca kaldığı yerden sürer).
 
-* **Eksik Ortam Uyarısı (kasa yok, yalnız adlar):** `SessionStart` her oturumda eksik ortam değişkenlerini ve MCP komutlarını bulur: `.agent-brain.json` içindeki `requiredEnv` listesi (`["STRIPE_KEY", {"name": "MAPS_KEY", "purpose": "harita testleri"}]`), `.mcp.json` içinde varsayılanı olmayan `${AD}` başvuruları ve PATH'te bulunmayan stdio MCP komutları (`uvx`, `npx` …). Süreçte ya da yerel `.env`/`.env.local` dosyasında tanımlı olan ad eksik sayılmaz (yalnız anahtar adları okunur). Eksikler ajana bildirilir; ajan kullanıcıya bulut oturumunda ortam ayarlarına, yerelde `.env`'e ya da kabuğa eklemesini söyler. Değerler hiçbir zaman okunmaz, beyne, dosyaya ya da sohbete yazılmaz.
+* **Eksik Ortam Uyarısı (yalnız adlar):** `SessionStart` her oturumda eksik ortam değişkenlerini ve MCP komutlarını bulur: `.agent-brain.json` içindeki `requiredEnv` listesi (`["STRIPE_KEY", {"name": "MAPS_KEY", "purpose": "harita testleri"}]`), `.mcp.json` içinde varsayılanı olmayan `${AD}` başvuruları ve PATH'te bulunmayan stdio MCP komutları (`uvx`, `npx` …). Süreçte ya da yerel `.env`/`.env.local` dosyasında tanımlı olan ad eksik sayılmaz (yalnız anahtar adları okunur). Eksikler ajana bildirilir; ajan kullanıcıya bulut oturumunda ortam ayarlarına, yerelde `.env`'e ya da kabuğa, ya da projenin [kasasına](#kasa-şifreler-ve-api-anahtarları) eklemesini söyler. Kasada duran ad eksik sayılmaz; bir MCP sunucusunun ortamdan okuduğu ad bunun dışındadır. Kasanın anahtarı olmayan oturuma bu ayrıca söylenir. Değerler burada hiçbir zaman okunmaz, beyne, dosyaya ya da sohbete yazılmaz.
+
+### 3. Bulut ortamını hazırlayın
+
+Bir proje, hiçbir bilgisayarınızda kopyası olmadan yalnız bulut oturumlarında yaşayabilir. Ortam bir kez hazırlanır; ondan sonra içinde açtığınız her oturum, tarayıcıdan da telefon uygulamasından da, hazır gelir:
+
+1. claude.ai/code'da ileti kutusunun altındaki ortam seçiciyi açıp ortamınızı düzenleyin ya da yenisini ekleyin.
+2. **Ortam değişkenleri:** `BRAIN_API_KEY=…`; projenin [kasası](#kasa-şifreler-ve-api-anahtarları) varsa `BRAIN_VAULT_KEY=…`. Ortamı kullanabilen herkes bunları okuyabilir.
+3. **Kurulum betiği:** değişkenler daha gelmeden çalışır, bu yüzden yalnız komutu kurar. İniş, kod yedeği ve kasa bu komutu ister:
+
+   ```bash
+   git clone --depth 1 https://github.com/ustaz34/trunkmates /opt/trunkmates
+   cd /opt/trunkmates && corepack enable && pnpm install --frozen-lockfile && pnpm build
+   cd packages/cli && npm link
+   ```
+
+   Claude Code betiği her oturumda çalıştırmaz, sonucunu bir süre saklar. Trunkmates'in yeni sürümünü hemen almak için betikte bir şey değiştirin.
+4. **Ağ erişimi:** *Limited* seçiliyse Worker'ınızın adresini *Allowed domains*'e ekleyin: `agent-brain-worker.<subdomain>.workers.dev`.
+5. Oturumu yalnız bu depoyla açın, bir claude.ai projesinin içinde açmayın: Claude Code o oturumlarda ve birden çok depolu oturumda deponun kancalarını ve MCP sunucularını yüklemez.
 
 ---
 
@@ -341,6 +359,45 @@ Bekleyen iş inişte durursa, beklenen işin sahibine bir kez haber gider (`[SEN
 
 ---
 
+## Kasa: şifreler ve API anahtarları
+
+Testler, betikler ve yayınlar şifre ister: bir API anahtarı, bir veritabanı parolası. Projenin kasası onları bir kez saklar; her bilgisayar ve her bulut oturumu oradan alır. Böylece kimse `.env` dosyası gezdirmez, sohbete anahtar yazmaz.
+
+* **Hiç bilgisayar olmadan** (telefon yeter):
+  1. Panoyu açın: Worker'ınızın adresi, proje kimliği ve `DASHBOARD_TOKEN`. **Kasa** sekmesi yoksa beyin 0.8'den eskidir; önce `trunkmates setup --deploy` yeniden çalıştırılır.
+  2. **Kasa**'da kasayı kurun ve anahtarını şifre yöneticinize kopyalayın. Anahtar tarayıcınızda üretilir ve yalnız o sekmede durur: sekme kapanınca onu size kimse yeniden gösteremez.
+  3. claude.ai/code'daki bulut ortamınızın değişkenlerine, `BRAIN_API_KEY`'in yanına `BRAIN_VAULT_KEY=…` satırını ekleyin. ([O ortam nasıl hazırlanır](#3-bulut-ortamını-hazırlayın).)
+  4. Şifreleri tek tek ekleyin ya da bir `.env` dosyasını olduğu gibi yapıştırın. Bundan sonra açılan her oturum onları kullanabilir.
+
+  Bulut oturumunun kendisi kasa kurmaz: anahtarın tek kopyası o makineyle birlikte silinirdi.
+* **Terminalde:**
+
+  ```bash
+  trunkmates vault create               # ya da panoda kurun
+  trunkmates vault key                  # sonraki bilgisayarda: anahtarı bir kez yapıştırın
+  trunkmates vault set STRIPE_KEY       # değeri sorar; çok satırlı bir anahtar da yapıştırılabilir
+  trunkmates vault set --from .env      # bütün dosyayı alır; --replace farklı olanların üzerine yazar
+  trunkmates vault                      # içindeki adlar ve projenin hâlâ istedikleri
+  trunkmates vault run -- npm test      # şifreler bu komuttadır, çıktısında görünmez
+  trunkmates vault pull                 # yalnız .env okuyan bir araç için eksikleri git'in yok saydığı .env'e yazar
+  trunkmates vault remove STRIPE_KEY
+  ```
+
+  Değer bir dosyadaysa: `trunkmates vault set SIGNING_KEY < key.pem`, PowerShell'de `Get-Content key.pem -Raw | trunkmates vault set SIGNING_KEY`. Değer metindir (UTF-8, en çok 64 KB); ikili bir dosyayı önce base64'e çevirin.
+
+* **Ajan ne görür:** oturum açılınca adları (değeri hiçbir zaman) ve bir komutu onlarla nasıl çalıştıracağını. `vault run` değerleri yalnız o komuta verir ve bastıklarında gizler: `[gizli: STRIPE_KEY]`; JSON içinde, URL kodlu, hex ya da (tek satır) base64 çıksa da. `--only A,B` komuta yalnız bunları verir. İçindeki bir betik kendisi `vault run` derse aynı değerleri alır. Değer komutun içine yazılarak alınmaz, çünkü kabuğun geçmişinde kalırdı.
+* **MCP sunucuları** ortamlarını Claude Code onları başlatırken alır. Birini kasayla başlatmak için `.mcp.json`'da komutunun önüne `vault run` koyun ve değişkeni `env` bölümünden çıkarın: `"command": "trunkmates", "args": ["vault", "run", "--only", "MAPS_KEY", "--", "npx", "-y", "maps-server"]`. Bir adresteki sunucu (`"type": "http"`) değişkeni yalnız ortamdan alabilir.
+* **Nasıl kilitlenir:** AES-256-GCM ile, tarayıcınızda ya da komutun içinde, kasa anahtarından türetilen (HKDF-SHA256) bir anahtarla; her değer kendi adına bağlıdır. Beyne kilitli değerler, adlar, ne zaman ve nereden değiştikleri, bir de anahtardan türetilen bir kanıt gider; beyin kanıtın yalnız SHA-256 özetini tutar. Anahtarın kendisi hiç gönderilmez, yani beynin bir değeri açacak bir şeyi yoktur. Bilgisayarda anahtar `~/.agent-brain/vault-keys.json` dosyasında (izin 600; Windows'ta kullanıcı klasörünüzde), `BRAIN_API_KEY` gibi şifresiz durur.
+* **Neyi yapmaz:**
+  * Kasa anahtarı ile beynin bir anahtarı (ya da projenin dışa aktarılmış yedeği) kimdeyse kasadaki her şifreyi okuyabilir: bulut ortamını kullanabilen herkes ve kafasına koymuş bir ajan; çünkü çalıştırdığı komutta değer vardır. Gizleme, bir şifrenin kazara sohbete düşmesini önler. Onu dışarı çıkarmak isteyene engel değildir.
+  * Yalnız `vault run` çıktısı gizlenir. `vault pull`'un yazdığı `.env` her dosya gibi okunabilir; bulut oturumunda `printenv` ortamın bütün değişkenleri gibi kasanın anahtarını da gösterir.
+  * 8 karakterden kısa değerler, kısa sayılar, `production` gibi gündelik sözcükler ve kullanıcı adı, yolu ya da sorgusu olmayan web adresleri gizlenmez.
+  * Anahtarı yazdığınız sayfa kendi Worker'ınızdan gelir. Cloudflare hesabınıza yayın yapabilen biri o sayfayı değiştirebilir. Bu sizi düşündürüyorsa bir bilgisayarda komutu kullanın.
+* **Anahtar kayboldu ya da artık bilmemesi gereken birinde:** kasayı panoda silin (`DASHBOARD_TOKEN` gerekir), yenisini kurun ve şifreleri alındıkları yerde yenileyin. Bir şifreyi kasadan silmek, onu okumuş olandan geri almaz.
+* **Sınırlar:** 500 şifre, her biri 64 KB. `trunkmates export` kasayı da kilitli hâliyle yedeğe koyar; `import`'tan sonra aynı anahtar açar.
+
+---
+
 ## Yayın
 
 * **Yayın ve Göç Kilidi:** Bir ajan yayın ya da göç komutu çalıştırırken (Supabase fonksiyonu ve göçü, Cloudflare Worker, Vercel, Netlify, Firebase, Fly, Railway, Google Cloud, Terraform, Pulumi, CDK, Helm, kubectl, `prisma migrate deploy`, npm paketi, adında `deploy` ya da `release` geçen paket betikleri; Supabase MCP araçları) kanca neyin yayınlandığını tanır. Aynı şeyi o anda başka bir oturum yayınlıyorsa komut durur ve kimin yayınladığını söyler; kilit yayın bitince, en geç 10 dakikada açılır. Son yayının commit'i de saklanır: bu kopyada o yayının değişiklikleri yoksa yayın bir kez durdurulur, çünkü o yayını geri alırdı; komut aynen yinelenirse geçer. Kıyas içerikle yapılır, rebase ile inmiş iş eksik sayılmaz. Kuru denemeler ve yerel veritabanı komutları kapsam dışıdır. Arka planda başlatılan yayın, bitince ve başlatıldığı commit ile kaydedilir; yarıda kalan ya da hata veren "yayınlandı" sayılmaz. Kendi betiğinizin içinden yapılan yayın yalnız betik adından tanınır.
@@ -352,12 +409,7 @@ Bekleyen iş inişte durursa, beklenen işin sahibine bir kez haber gider (`[SEN
 
 * **Yerel Artımlı Kod Tarayıcı (`trunkmates index [--full] [--since-brain]`):** TS/JS/TSX/SQL dosyalarından statik olarak `import`/`export`, Supabase/SQL tablo referansları (`.from()`, `CREATE TABLE`, `.rpc()`), API/Edge Function uç noktaları ve `.agent-brain.json` içindeki opsiyonel `flows` iş akışlarını çıkarır (`init`, akış listesi boşsa akışları kendisi bulur: depoda Ortak Beyin alan dosyaları `docs/beyin/alanlar/*.json` varsa `kaliplar`/`disla`/`skill` ile onları alır, yoksa `src/features`, `src/modules`, `apps`, `packages` gibi klasörlerin en az 3 kaynak dosyalı alt klasörlerini akış yapar; elle yazılmış akışlara dokunmaz, `--redetect-flows` ile yeniden yazar); yalnızca `content_hash` değişen düğümleri DO SQLite + Vectorize (`kind: "code_map"`) üzerine senkronize eder.
 * **Otomatik Etki Enjeksiyonu & MCP:** `PreToolUse` hook'u düzenlenen dosyanın 1–2 hop etki komşularını bloklamadan `[ETKİ RADARI]` notu olarak ekler. Ajanlar ayrıca `get_impact_radius(file_path, depth?)` ve `search_code_map(query)` MCP araçlarını kullanabilir.
-* **Kod Haritası Güncelliği (CI gerekmez):** Beyin, haritanın en son hangi ana dal commit'inden üretildiğini tutar (`get_radar` → `code_map_sha`). `trunkmates index --since-brain` yalnızca o commit'ten bu yana değişen dosyaları (`git diff`, silinenler dahil) gönderir; harita güncelse hiçbir şey yapmaz. Commit yalnızca HEAD ana dalın ucundaysa kaydedilir, böylece bir özellik dalı haritayı "güncel" göstermez; commit'lenmemiş değişikliği olan dosya haritaya commit'teki hâliyle girer. `SessionStart` hook'u ana dalın ucunda açılan bir oturumda harita geride kalmışsa bu komutu arka planda başlatır (oturumu bekletmez; çıktı `.agent-brain-local/auto-index.log`, 15 dakikalık kilit `.agent-brain-local/auto-index.lock`). CLI `AGENT_BRAIN_CLI`, `node_modules/.bin` veya PATH'ten bulunur; bulunamazsa ajan kullanıcıya CLI'yı kurmasını söyler. Kapatmak için `AGENT_BRAIN_AUTO_INDEX=0`. Bulut oturumları için ortamın kurulum betiğine şunu ekleyin ve `AGENT_BRAIN_CLI` değişkenini `/opt/trunkmates/packages/cli/dist/index.js` yapın:
-
-```bash
-git clone --depth 1 https://github.com/ustaz34/trunkmates /opt/trunkmates
-cd /opt/trunkmates && corepack enable && pnpm install --frozen-lockfile && pnpm build
-```
+* **Kod Haritası Güncelliği (CI gerekmez):** Beyin, haritanın en son hangi ana dal commit'inden üretildiğini tutar (`get_radar` → `code_map_sha`). `trunkmates index --since-brain` yalnızca o commit'ten bu yana değişen dosyaları (`git diff`, silinenler dahil) gönderir; harita güncelse hiçbir şey yapmaz. Commit yalnızca HEAD ana dalın ucundaysa kaydedilir, böylece bir özellik dalı haritayı "güncel" göstermez; commit'lenmemiş değişikliği olan dosya haritaya commit'teki hâliyle girer. `SessionStart` hook'u ana dalın ucunda açılan bir oturumda harita geride kalmışsa bu komutu arka planda başlatır (oturumu bekletmez; çıktı `.agent-brain-local/auto-index.log`, 15 dakikalık kilit `.agent-brain-local/auto-index.lock`). CLI `AGENT_BRAIN_CLI`, `node_modules/.bin` veya PATH'ten bulunur; bulunamazsa ajan kullanıcıya CLI'yı kurmasını söyler. Kapatmak için `AGENT_BRAIN_AUTO_INDEX=0`. Bulut oturumlarında komut, [ortamın kurulum betiğinden](#3-bulut-ortamını-hazırlayın) gelir.
 
 ---
 
@@ -366,7 +418,7 @@ cd /opt/trunkmates && corepack enable && pnpm install --frozen-lockfile && pnpm 
 Pano, Worker'ın kendi adresindedir ve `DASHBOARD_TOKEN` ister.
 
 * **Sürü:** çalışan her oturum bir fildir, alt ajan onu başlatanın arkasında yürüyen yavrudur. En öndeki, o an ana dala inen oturumdur. Ana dala yeni bir commit gelince üstteki commit noktası bir kez oynar.
-* **Sekmeler:** Genel bakış (oturumlar, inişler, olaylar), Ortak hafıza (arama ve yeni kayıt), Görevler ve sözleşmeler, Canlı harita, Sorular ve onaylar. Sekmedeki sayı, orada sizi bekleyen ya da kayıtlı olan şeylerin sayısıdır.
+* **Sekmeler:** Genel bakış (oturumlar, inişler, olaylar), Ortak hafıza (arama ve yeni kayıt), Görevler ve sözleşmeler, Kasa (yalnız adlar; değer kopyalanabilir ama gösterilmez), Canlı harita, Sorular ve onaylar. Sekmedeki sayı, orada sizi bekleyen ya da kayıtlı olan şeylerin sayısıdır.
 * **Adlar:** bir oturum her yerde aynı adla görünür: dalının son parçası, ana daldaysa görevinin adı.
 * **Görünüm:** açık ve koyu tema, telefon genişliği, Türkçe ve İngilizce. Dil ilk açılışta tarayıcınızdan alınır, sağ üstteki düğme değiştirir.
 * **Canlı harita:** panonun haritası oturumları, görevleri, sözleşmeleri, dosyaları, bekleyen bağımlılıkları ve açık soruları canlı çizer; bir kutuya tıklayınca beynin onun hakkında bildikleri açılır.
@@ -418,6 +470,7 @@ Proje için: `.agent-brain.json` içinde `memoryPolicy` (yukarıda) ve şeritler
   | `GET /api/:projectId/status` (her iki anahtar) | Veritabanı boyutu, haritadaki dosya sayısı, vektör bekleyenler ve beyindeki son hata. `trunkmates doctor` ve pano bunu gösterir. |
   | `PUT /api/:projectId/retention` (okuma: `GET`, her iki anahtar) | Saklama süreleri: `pruneIntervalMinutes`, `sessionDays`, `landingDays`, `landedCommitsKeep`, `eventDays` … (`PUT` gövdesi kısmi olabilir, bilinmeyen alan 400). |
   | `GET`/`POST …/backup`, `POST …/restore`, `DELETE …/records/:tür/:kimlik`, `DELETE …/project` | Yedek, geri dönüş ve silme (aşağıda "Yedek, Geri Dönüş ve Silme"). |
+  | `DELETE /api/:projectId/vault` | Kasayı içindekilerle birlikte siler. (`GET vault` adları listeler, iki anahtardan biriyle; `vault/values`, `vault/items` ve `vault/remove` ayrıca `X-Vault-Access` başlığında kasa anahtarının kanıtını ister.) |
   | `POST /api/:projectId/maintenance/prune` | Budamayı beklemeden şimdi çalıştırır. |
   | `POST /api/:projectId/memory/reindex-vectors` | Bütün hafıza/kod haritası vektörlerini yeniden gömer (`{"include_skipped": true}` bütçe dışı kalanları da dener). |
 

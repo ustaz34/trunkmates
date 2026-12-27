@@ -34,6 +34,7 @@
         </div>
         <h1 data-for="memory">What every agent reads before it starts</h1>
         <h1 data-for="coordination">Who is on what, and what others may rely on</h1>
+        <h1 data-for="vault">Secrets your agents use without writing them down</h1>
         <h1 data-for="graph">Choose a box to see what the brain knows about it</h1>
         <h1 data-for="evolution">What agents ask, and what waits for your word</h1>
         <div class="herd" data-for="overview">
@@ -62,6 +63,7 @@
         <button type="button" role="tab" id="to-overview" data-tab="overview" aria-controls="tab-overview" aria-selected="true">Overview</button>
         <button type="button" role="tab" id="to-memory" data-tab="memory" aria-controls="tab-memory" aria-selected="false">Shared memory <b id="nav-memory"></b></button>
         <button type="button" role="tab" id="to-coordination" data-tab="coordination" aria-controls="tab-coordination" aria-selected="false">Tasks and contracts <b id="nav-coordination"></b></button>
+        <button type="button" role="tab" id="to-vault" data-tab="vault" aria-controls="tab-vault" aria-selected="false">Vault <b id="nav-vault"></b></button>
         <button type="button" role="tab" id="to-graph" data-tab="graph" aria-controls="tab-graph" aria-selected="false">Live map</button>
         <button type="button" role="tab" id="to-evolution" data-tab="evolution" aria-controls="tab-evolution" aria-selected="false">Questions and approvals <b id="nav-evolution" class="calls"></b></button>
       </div>
@@ -142,6 +144,14 @@
           <h2>Contracts</h2>
           <div class="sheet table" id="contracts"></div>
         </section>
+      </section>
+
+      <section id="tab-vault" class="view" role="tabpanel" aria-labelledby="to-vault" hidden>
+        <section class="sheet composer" id="vault-new" hidden></section>
+        <div class="split">
+          <div class="sheet" id="vault-list"></div>
+          <div id="vault-side"></div>
+        </div>
       </section>
 
       <section id="tab-graph" class="view" role="tabpanel" aria-labelledby="to-graph" hidden>

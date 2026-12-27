@@ -108,17 +108,13 @@ function print(obj) {
 }
 
 // Session-start notes (missing env vars / MCP commands, code map refresh); added to every output.
-let envNote = null;
+let notes = [];
 function addNote(note) {
-  if (!note) return;
-  if (!envNote) {
-    envNote = note;
-    return;
-  }
-  envNote = {
-    context: [envNote.context, note.context].filter(Boolean).join("\n\n"),
-    short: [envNote.short, note.short].filter(Boolean).join("\n")
-  };
+  if (note) notes.push(note);
+}
+function allNotes() {
+  const all = (part, between) => notes.map((n) => n[part]).filter(Boolean).join(between);
+  return notes.length ? { context: all("context", "\n\n"), short: all("short", "\n") } : null;
 }
 
 // --- Steps whose output nobody sees ----------------------------------------------------------
@@ -221,6 +217,7 @@ function warn(reason, body) {
       "[Trunkmates WARNING] The shared brain could not be reached (" + reason + "); coordination (locks, radar, warnings) is off while this lasts. Take care not to collide with agents working in parallel. If it goes on, you are told again once an hour."
     );
   const name = EVENT_NAMES[EVENT];
+  const envNote = allNotes();
   if (name && saidAlready(body && (body.agent_id || body.session_id))) {
     if (envNote) print({ ...(envNote.short ? { systemMessage: envNote.short } : {}), hookSpecificOutput: { hookEventName: name, additionalContext: envNote.context || "" } });
   } else if (name) {
@@ -573,9 +570,17 @@ function collectEnvRefs(value, out) {
     for (const v of Object.values(value)) collectEnvRefs(v, out);
   }
 }
-function environmentNote(rootDir, requiredEnv) {
+/** Is there a key to this project's vault: in the environment, or saved by 'trunkmates vault key'? It is not read here. */
+function hasVaultKey(projectId) {
+  if (process.env.BRAIN_VAULT_KEY) return true;
+  const saved = readJson(path.join(os.homedir(), ".agent-brain", "vault-keys.json"));
+  return Boolean(saved && typeof saved === "object" && Object.keys(saved).some((k) => k.startsWith(projectId + " ")));
+}
+/** 'vault': the names in the project's vault and whether this session can open it; not known before the brain answers. */
+function environmentNote(rootDir, requiredEnv, vault = { names: [], key: false }) {
   if (!rootDir) return null;
   const needed = new Map(); // name -> reasons[]
+  const startedHere = new Set(); // names an MCP server gets that is started on this machine
   const add = (name, why) => {
     if (!ENV_NAME_RE.test(name)) return;
     if (!needed.has(name)) needed.set(name, []);
@@ -592,21 +597,40 @@ function environmentNote(rootDir, requiredEnv) {
     if (!def || typeof def !== "object") continue;
     const refs = new Set();
     collectEnvRefs(def, refs);
-    for (const r of refs) add(r, "MCP: " + server);
-    const stdio = !def.type || def.type === "stdio";
+    const stdio = (!def.type && !def.url) || def.type === "stdio";
+    for (const r of refs) {
+      add(r, "MCP: " + server);
+      if (stdio) startedHere.add(r);
+    }
     if (stdio && typeof def.command === "string" && !def.command.includes("$") && !commandOnPath(def.command)) {
       missingCmds.push(def.command + " (MCP: " + server + ")");
     }
   }
   const fileKeys = envFileKeys(rootDir);
   const missing = [];
+  const locked = [];
   for (const [name, why] of needed) {
     if ((process.env[name] || "") !== "") continue;
     // This program reads its own key from the environment only; a missing one has its own message.
     if (name === "BRAIN_API_KEY" || fileKeys.has(name)) continue;
+    if (vault.names.includes(name)) {
+      if (!why.some((w) => w.startsWith("MCP: "))) {
+        if (!vault.key) locked.push(name);
+        continue;
+      }
+      why.push(startedHere.has(name)
+        ? say("kasada var; .mcp.json'da bu değişkeni kaldırıp sunucunun komutunu 'trunkmates vault run --only " + name + " --' ile başlatmak yeter", "it is in the vault; in .mcp.json, take this variable out and start the server's command with 'trunkmates vault run --only " + name + " --'")
+        : say("kasada var, ama MCP sunucusu açılışta yalnız ortamdan okur", "it is in the vault, but an MCP server reads only the environment when it starts"));
+    }
     missing.push(why.length ? name + " (" + why.join(", ") + ")" : name);
   }
-  if (!missing.length && !missingCmds.length) return null;
+  const inCloud = process.env.CLAUDE_CODE_REMOTE === "true";
+  const noKey = locked.length ? say(
+    "[Trunkmates KASA] Projenin kasasında duran ama bu oturumun açamadığı: " + locked.join(", ") + ". Kasanın anahtarı eksik; kullanıcıya kısaca söyle: " + (inCloud ? "BRAIN_VAULT_KEY değişkenini bulut ortamının ayarlarına ekleyip yeni oturum açmalı." : "kendi terminalinde bir kez 'trunkmates vault key' çalıştırmalı.") + " Anahtarı sohbete yazmasını isteme.",
+    "[Trunkmates VAULT] In the project's vault, but this session cannot open it: " + locked.join(", ") + ". The key of the vault is missing; tell the user briefly: " + (inCloud ? "they have to add BRAIN_VAULT_KEY to the settings of the cloud environment and start a new session." : "they have to run 'trunkmates vault key' once in a terminal of their own.") + " Do not ask for the key in the chat."
+  ) : "";
+  const noKeyShort = locked.length ? say("[Trunkmates] Kasanın anahtarı bu oturumda yok: " + locked.join(", "), "[Trunkmates] This session does not have the key of the vault: " + locked.join(", ")) : "";
+  if (!missing.length && !missingCmds.length) return noKey ? { context: noKey, short: noKeyShort } : null;
   const more = (list) =>
     list.length > MAX_ENV_REPORT ? say(
       list.slice(0, MAX_ENV_REPORT).join("; ") + "; +" + (list.length - MAX_ENV_REPORT) + " daha",
@@ -616,9 +640,9 @@ function environmentNote(rootDir, requiredEnv) {
   if (missing.length) parts.push(say("eksik ortam değişkeni: " + more(missing), "missing environment variables: " + more(missing)));
   if (missingCmds.length) parts.push(say("bulunamayan komut: " + more(missingCmds), "commands not found: " + more(missingCmds)));
   const where =
-    process.env.CLAUDE_CODE_REMOTE === "true"
-      ? say("bulut ortamının ortam ayarlarına (environment variables) eklemesi", "add them to the settings of the cloud environment (environment variables)")
-      : say("yerelde .env dosyasına ya da kabuk ortamına eklemesi", "add them to the .env file or the shell environment on this machine");
+    inCloud
+      ? say("bulut ortamının ortam ayarlarına (environment variables) ya da projenin kasasına (panodaki Kasa; ortamda BRAIN_VAULT_KEY ister) eklemesi", "add them to the settings of the cloud environment (environment variables) or to the project's vault (Vault on the dashboard; the environment needs its key as BRAIN_VAULT_KEY)")
+      : say("yerelde .env dosyasına, kabuk ortamına ya da projenin kasasına ('trunkmates vault') eklemesi", "add them to the .env file, the shell environment on this machine or the project's vault ('trunkmates vault')");
   const context =
     say(
       "[Trunkmates ORTAM] Bu oturumda " + parts.join(" | ") + ". " +
@@ -626,7 +650,10 @@ function environmentNote(rootDir, requiredEnv) {
     "(eksik komutlar için kurulum gerekir). Değerleri sohbete yazmasını isteme; değerleri dosyaya, commit'e ya da beyne yazma.",
       "[Trunkmates ENVIRONMENT] In this session: " + parts.join(" | ") + ". Tools that depend on them may not work. Tell the user briefly what is missing and that they need to " + where + " (missing commands have to be installed). Do not ask for the values in the chat; do not write the values to a file, a commit or the brain."
     );
-  return { context, short: say("[Trunkmates] Eksik ortam ayarı: " + parts.join(" | "), "[Trunkmates] Missing environment settings: " + parts.join(" | ")) };
+  return {
+    context: [context, noKey].filter(Boolean).join("\n\n"),
+    short: [say("[Trunkmates] Eksik ortam ayarı: " + parts.join(" | "), "[Trunkmates] Missing environment settings: " + parts.join(" | ")), noKeyShort].filter(Boolean).join("\n")
+  };
 }
 
 // --- Code map freshness without CI (session start) ---------------------------------------
@@ -1776,10 +1803,12 @@ async function main() {
     return;
   }
   const cfg = loadConfig([projectDir, cwd]);
+  const environment = (vault) => environmentNote(cfg ? cfg.dir : projectDir || git(["rev-parse", "--show-toplevel"], cwd), cfg ? cfg.requiredEnv : [], vault);
+  let envFirst = null;
   if (EVENT === "session-start") {
     noteHeard(input, "", true);
     try {
-      addNote(environmentNote(cfg ? cfg.dir : projectDir || git(["rev-parse", "--show-toplevel"], cwd), cfg ? cfg.requiredEnv : []));
+      addNote((envFirst = environment()));
     } catch {}
   }
   if (!cfg) return warn(say(".agent-brain.json bulunamadı", ".agent-brain.json was not found"));
@@ -1966,6 +1995,13 @@ async function main() {
     tellOnce(say("[Trunkmates UYARI] ", "[Trunkmates WARNING] ") + json.user_message.replace(/\s+/g, " ").slice(0, 400));
   }
   if (EVENT === "session-start") {
+    if (envFirst && json && Array.isArray(json.vault_names)) {
+      try {
+        // Said anew, now that it is known what the vault holds.
+        const now = environment({ names: json.vault_names, key: hasVaultKey(cfg.projectId) });
+        notes = notes.flatMap((n) => (n !== envFirst ? [n] : now ? [now] : []));
+      } catch {}
+    }
     try {
       addNote(cliNote(cfg, input.source));
       addNote(codeMapNote(cfg, json && json.radar, cwd));
@@ -1992,6 +2028,7 @@ async function main() {
     delete out.additionalContext;
   }
   const ok = Object.keys(out).length > 1;
+  const envNote = allNotes();
   if (envNote && name) {
     const base = out.additionalContext || "";
     print({

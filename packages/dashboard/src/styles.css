@@ -258,6 +258,7 @@ small {
 [data-view="overview"] .scene > :not([data-for="overview"]),
 [data-view="memory"] .scene > :not([data-for="memory"]),
 [data-view="coordination"] .scene > :not([data-for="coordination"]),
+[data-view="vault"] .scene > :not([data-for="vault"]),
 [data-view="graph"] .scene > :not([data-for="graph"]),
 [data-view="evolution"] .scene > :not([data-for="evolution"]) {
   display: none;
@@ -600,7 +601,11 @@ tr.past td {
   margin-left: auto;
 }
 
-/* Its text, not its padding, ends with the other lines. */
+/* Its text, not its padding, stands under and ends with the other lines. */
+.line > .quiet:first-child {
+  margin-left: -10px;
+}
+
 .line > :not(button) ~ .quiet {
   margin-right: -10px;
 }
@@ -892,6 +897,62 @@ label :is(input, select, textarea) {
   background: var(--sheet);
 }
 
+/* The vault */
+#vault-new {
+  margin-bottom: 28px;
+  padding-block: 20px;
+}
+
+.places {
+  list-style: none;
+  margin: 4px 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 28px;
+}
+
+.places li {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+
+.places strong {
+  display: block;
+}
+
+.secret {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 14px;
+}
+
+.secret > .line:first-child {
+  flex: 1 1 260px;
+}
+
+/* On a phone the second button goes to a line of its own and must begin where the first one does. */
+.stack > .line > .quiet {
+  margin-left: -10px;
+  margin-right: 10px;
+}
+
+.item.secret > .does {
+  gap: 0;
+  margin: 0 -10px 0 0;
+}
+
+button.chip:hover {
+  text-decoration: none;
+}
+
+/* What is typed or pasted here is not for who looks over the shoulder. */
+.unseen:not(:placeholder-shown) {
+  -webkit-text-security: disc;
+}
+
 /* The map */
 .graph {
   padding: 18px;
@@ -1026,6 +1087,10 @@ footer {
 
 /* Narrow ------------------------------------------------------------------------------------------ */
 @media (max-width: 960px) {
+  .places {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
   .split,
   .split.even,
   .split.wide {

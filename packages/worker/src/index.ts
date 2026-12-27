@@ -16,9 +16,14 @@ import {
   PROTOCOL_VERSION,
   SessionEnvironmentSchema,
   UpgradeProposalStatusSchema,
+  VAULT_ACCESS_HEADER,
+  VAULT_MAX_ITEMS,
+  VAULT_MAX_SEALED,
   WakeTargetKindSchema,
+  isSealed,
   plural,
-  say
+  say,
+  vaultRefuses
 } from "@agent-brain/shared";
 import { z } from "zod";
 import { ProjectBrainDO } from "./brain-do.js";
@@ -162,7 +167,10 @@ function classifyRoute(method: string, subPath: string, url: URL): RouteAuthClas
     subPath === "events" ||
     subPath === "contracts" ||
     subPath.startsWith("upgrades") ||
-    subPath.startsWith("memory")
+    subPath.startsWith("memory") ||
+    // Values and changes ask for the proof of the vault's key on top (brain/vault.ts); deleting it is the owner's.
+    subPath === "vault" ||
+    subPath.startsWith("vault/")
   ) {
     return "dashboard";
   }
@@ -202,6 +210,50 @@ async function handleRestApi(
   }
 
   return inProjectLanguage(request, projectId, () => answerRestApi(request, env, projectId, subPath, url, isHuman));
+}
+
+const VaultNameSchema = z.string().superRefine((name, ctx) => {
+  const why = vaultRefuses(name);
+  if (why) ctx.addIssue({ code: "custom", message: why === "own_key" ? say(
+    `${name} beynin kendi anahtarıdır, kasaya konmaz`,
+    `${name} is a key of the brain itself and does not go into the vault`
+  ) : say(
+    "ad yalnız harf, rakam ve _ içerebilir, rakamla başlayamaz",
+    "a name has only letters, digits and _, and does not start with a digit"
+  ) });
+});
+/** A value sent as it is, without sealing, is not stored. */
+const SealedSchema = z.string().max(VAULT_MAX_SEALED).refine(isSealed, { error: () => say("değer kilitlenmemiş", "the value is not sealed") });
+const VAULT_STATUS = { no_vault: 404, vault_key: 403, exists: 409, vault_full: 400 } as const;
+
+/** The routes of the vault; null when it is none of them. */
+async function answerVault(request: Request, stub: ReturnType<typeof brainOf>, projectId: string, subPath: string): Promise<Response | null> {
+  const access = request.headers.get(VAULT_ACCESS_HEADER) ?? "";
+  const answer = (res: { ok: boolean; code?: keyof typeof VAULT_STATUS }) => jsonResponse(res, res.code ? VAULT_STATUS[res.code] : 200);
+  const by = z.string().max(200).optional();
+  switch (`${request.method} ${subPath}`) {
+    case "GET vault":
+      return jsonResponse({ ok: true, vault: await stub.getVault({ projectId }) });
+    case "POST vault": {
+      const body = z.object({ salt: z.string().regex(/^[0-9a-f]{32}$/), access: z.string().regex(/^[0-9a-f]{64}$/) }).parse(await readJson(request));
+      return answer(await stub.createVault({ projectId, ...body }));
+    }
+    case "DELETE vault":
+      return answer(await stub.deleteVault({ projectId }));
+    case "GET vault/values":
+      return answer(await stub.vaultValues({ projectId, access }));
+    case "PUT vault/items": {
+      const items = z.array(z.object({ name: VaultNameSchema, sealed: SealedSchema })).min(1).max(VAULT_MAX_ITEMS);
+      const body = z.object({ items, replace: z.boolean().optional(), by }).parse(await readJson(request));
+      return answer(await stub.putVaultItems({ projectId, access, ...body }));
+    }
+    case "POST vault/remove": {
+      const body = z.object({ names: z.array(z.string().min(1).max(200)).min(1).max(VAULT_MAX_ITEMS) }).parse(await readJson(request));
+      return answer(await stub.removeVaultItems({ projectId, access, ...body }));
+    }
+    default:
+      return null;
+  }
 }
 
 /** What the caller of an API route gets, once it is known that it may ask. */
@@ -253,6 +305,11 @@ async function answerRestApi(request: Request, env: Env, projectId: string, subP
 
     if (request.method === "GET" && subPath === "config") {
       return jsonResponse({ config: await stub.getProjectConfig(projectId) });
+    }
+
+    if (subPath === "vault" || subPath.startsWith("vault/")) {
+      const res = await answerVault(request, stub, projectId, subPath);
+      if (res) return res;
     }
 
     // #48: storage retention policy and an on-demand prune run.

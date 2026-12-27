@@ -30,6 +30,7 @@ Trunkmates connects the coding agents that work on one repository: the sessions 
 | Two landings push over each other. | `trunkmates land` runs the tests of what you changed and pushes, one landing at a time. No pull request needed. |
 | An agent makes a red test pass by weakening it. | A landing that deletes, skips or empties a test stops until you agree. |
 | Two agents deploy the same thing at once. | The second one is stopped and told who is deploying. So is an old checkout that would take back a newer deploy. |
+| Every computer and every cloud session needs the API keys again, and they end up in a chat. | They are in the project's vault, locked before they leave your browser. An agent runs a command with them and does not see them. |
 | You carry messages between terminals, and answer the same question in three of them. | One session asks another, and an idle session is woken for the answer. A question you have already answered comes with that answer. |
 
 ## An example: two agents, one job
@@ -108,6 +109,8 @@ The rest is up to the agent. Trunkmates introduces itself to Claude Code in half
 
 **Messages.** To one session or to whoever has the task. A message moves on with the task, counts as read only when it was really shown, and wakes a session that is idle.
 
+**Vault.** Passwords and API keys that tests and scripts need, kept once for every computer and cloud session. Make it on the dashboard, from a phone if you like; its key is made in your browser and goes into your password manager and your cloud environment. The brain stores the secrets but cannot read them. `trunkmates vault run -- npm test` gives them to that one command and crosses them out of what it prints, so a test run does not put them into the conversation. It protects against accidents: somebody who has the key can open the vault.
+
 **Dashboard.** Every running session is an elephant on its way to the trunk. Below it are the landings, the shared memory, the tasks and contracts, a live map of who touches what, and what waits for your word. The Worker serves it at its own address; it asks for `DASHBOARD_TOKEN`.
 
 <img src="docs/images/dashboard.png" width="800" alt="The dashboard: six elephants walk along the trunk, each with the name of a session. The first one touches the last commit.">
@@ -138,11 +141,15 @@ The first `setup --deploy` prints `DASHBOARD_TOKEN` once. Keep it in a password 
 
 Running `setup --deploy` again publishes the new version and leaves both keys as they are.
 
-**On another machine**, or in the setup script of a cloud environment, clone and install the command the same way, then connect to the same Worker:
+**On another machine**, clone and install the command the same way, then connect to the same Worker:
 
 ```bash
 trunkmates setup --url https://agent-brain-worker.<subdomain>.workers.dev --api-key <BRAIN_API_KEY>
 ```
+
+**For cloud sessions**, the environment at claude.ai/code is [prepared once](docs/guide.md#3-prepare-a-cloud-environment): two variables, a short setup script, one allowed address. After that a project can live in the cloud alone.
+
+If the project has a vault, its key goes there too: on a computer, `trunkmates vault key` in the folder of the project; in a cloud environment, the variable `BRAIN_VAULT_KEY`. Hand it to a teammate through a password manager, not in a chat.
 
 ## Connect a repository
 
@@ -170,6 +177,7 @@ trunkmates land                  # test and push
 trunkmates handoff my-task       # leave the task for another session
 trunkmates resume my-task        # what it is, what comes next, how to get its code
 trunkmates recover my-task       # open the backup of code that was never pushed
+trunkmates vault run -- npm test # a command with the project's secrets, which its output does not show
 trunkmates report                # which warnings were shown, which tools were used
 trunkmates rules                 # what comes to agents in every session, what is out of date, how to tidy up
 trunkmates rules --compare       # after tidying up: what moved where, what stands nowhere any more
@@ -188,6 +196,7 @@ Agents reach the same things through 34 MCP tools, such as `memory_search`, `pub
 
 * What leaves your computer goes to your own Worker only: session and task ids, the computer's name (`AGENT_BRAIN_MACHINE` sets another), the git branch, the full paths of the folder and of edited files (used to find the path inside the repository; only that one is stored), your message (searched, not stored), shell commands with the start of their output, and the agent's closing message.
 * The Worker masks secrets and personal data before it stores them. A handoff patch cannot be masked, so `handoff` stops when it finds a credential. Backups leave out files that git ignores and files whose change holds a credential or a list of people. While the brain cannot be reached, a session summary waits unmasked in `~/.agent-brain/pending`.
+* Secrets in the vault are locked in your browser or in the command (AES-256-GCM); the Worker never gets the key. Whoever has the vault key and a key of the brain can open all of them: that includes everybody who can use the cloud environment you put the key in. [What it does and does not protect](docs/guide.md#vault-passwords-and-api-keys).
 * Text written by other agents is marked as data, not instructions, wherever an agent reads it.
 * A task nobody used for 30 days loses its conversation. Its pinned goal and handoff note stay.
 * The command and the hooks send the key only to the Worker you set up; the `.agent-brain.json` of a cloned repository cannot choose another address. `.mcp.json` is read by Claude Code itself, which asks before it uses the MCP servers of a repository, so read the address first. `claude -p`, the Agent SDK and cloud sessions [do not ask](https://code.claude.com/docs/en/mcp): do not run them with `BRAIN_API_KEY` set in a repository you do not know.

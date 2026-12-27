@@ -236,8 +236,8 @@ const RULES: SensitiveRule[] = [
   },
   {
     id: "agent-brain-key",
-    label: () => say("Trunkmates anahtarı (abk_/abd_)", "Trunkmates key (abk_/abd_)"),
-    regex: /\b(?:abk|abd)_[A-Za-z0-9_-]{8,}/g
+    label: () => say("Trunkmates anahtarı (abk_/abd_/abv_)", "Trunkmates key (abk_/abd_/abv_)"),
+    regex: /\b(?:abk|abd|abv)_[A-Za-z0-9_-]{8,}/g
   },
   {
     id: "cloudflare-api-token",
