@@ -568,8 +568,8 @@ export function buildProjectMcpServer(
         origin_main_sha: z.string().min(1).optional(),
         changed_files: z.array(z.string()),
         skeleton_of: z.string().max(200).optional().describe(say(
-          "Yalnız bu sözleşmenin (contract_id) tipleri iniyorsa: ne sözleşme ne görev bitmiş sayılır.",
-          "Set when only the types of this contract (contract_id) land: neither the contract nor the task counts as finished."
+          "Yalnız bu sözleşmenin (contract_id) tipleri iniyorsa: ne sözleşme ne görev bitmiş sayılır. Dosyalar sözleşmenin files listesindeyse görevin beklediği iş de beklenmez.",
+          "Set when only the types of this contract (contract_id) land: neither the contract nor the task counts as finished. If the contract names the files in files, they also do not wait for what the task waits for."
         )),
         override_reason: z.string().optional(),
         session_id: z.string().optional(),

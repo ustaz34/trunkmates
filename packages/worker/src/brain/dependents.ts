@@ -37,6 +37,12 @@ export class BrainDependents extends BrainMemory {
     return contract.published_by === me || callerTasks(this.ctx.storage.sql, me, null).includes(contract.owner_task_id);
   }
 
+  /** The contract, when it is open and this session's. */
+  protected openContractOf(contractId: string, sessionId: string): StoredContract | null {
+    const c = this.ctx.storage.sql.exec<StoredContract>("SELECT * FROM contracts WHERE contract_id = ? AND status != 'landed'", contractId).toArray()[0];
+    return c && this.isContractOf(c, sessionId) ? c : null;
+  }
+
   protected getTaskMissingDependencies(taskId: string | null | undefined): MissingDependency[] {
     if (!taskId) return [];
     const row = this.ctx.storage.sql.exec<{ depends_on_json: string | null }>("SELECT depends_on_json FROM tasks WHERE task_id = ?", taskId).toArray()[0];
@@ -128,8 +134,8 @@ export class BrainDependents extends BrainMemory {
 
   /** Only types landed. That finishes nothing, but they need not land again, unless they are all the contract names. */
   protected landSkeleton(contractId: string, sessionId: string, changedFiles: string[]): void {
-    const c = this.ctx.storage.sql.exec<StoredContract>("SELECT * FROM contracts WHERE contract_id = ? AND status != 'landed'", contractId).toArray()[0];
-    if (!c || !this.isContractOf(c, sessionId)) return;
+    const c = this.openContractOf(contractId, sessionId);
+    if (!c) return;
     const files = new Set(changedFiles.map(normalizeRepoPath));
     const rest = fileList(c.files_left_json).filter((f) => !files.has(f));
     if (rest.length > 0) this.ctx.storage.sql.exec("UPDATE contracts SET files_left_json = ? WHERE contract_id = ?", JSON.stringify(rest), contractId);

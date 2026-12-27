@@ -14,7 +14,7 @@ import {
 import { AUTO_SESSION_TASK_DAYS } from "./continuity.js";
 import { currentReceiver, familyOf } from "./inbox.js";
 import { countUse, usageCutoff } from "./usage.js";
-import type { PendingWake, StoredContract } from "./dependents.js";
+import { type PendingWake, fileList } from "./dependents.js";
 import { type InterfaceChangeReport, type TouchedFile, CHANGE_MEMORY_DAYS, INTERFACE_NOTICE_KIND, TOUCH_DAYS, forgetLanded, interfaceNotices, recordTouched } from "./interface-notices.js";
 import { errorCutoff } from "./errors.js";
 import { answerCutoff } from "./questions.js";
@@ -456,9 +456,20 @@ export class BrainLanding extends BrainEvolution {
     };
 
     const missingDeps = this.getTaskMissingDependencies(effectiveTaskId);
-    const contract = skeletonOf && missingDeps.length > 0 ? this.ctx.storage.sql.exec<StoredContract>("SELECT * FROM contracts WHERE contract_id = ?", skeletonOf).toArray()[0] : undefined;
-    if (contract && this.isContractOf(contract, input.session_id)) {
-      // Types that land early are what the others wait for: two tasks that need each other's contract would both stand still.
+    // Types that land early are what the others wait for: two tasks that need each other's contract would both stand still.
+    // Only the files the contract names, so that the rest of the work cannot go ahead in their name.
+    const contract = skeletonOf && missingDeps.length > 0 ? this.openContractOf(skeletonOf, input.session_id) : null;
+    const unnamed = contract ? normalizedFiles.filter((f) => !fileList(contract.files_json).includes(f)) : [];
+    const typesFirst = !skeletonOf ? "" : contract
+      ? say(
+          ` '${skeletonOf}' sözleşmesinin files listesinde olmayan dosya beklemeden inemez: ${unnamed.join(", ")}. Tipse publish_contract ile listeye ekle.`,
+          ` A file that is not in files of contract '${skeletonOf}' cannot go ahead: ${unnamed.join(", ")}. If it holds the types, add it with publish_contract.`
+        )
+      : say(
+          ` Beklemeden yalnız kendi açık sözleşmenin tipleri inebilir; '${skeletonOf}' öyle bir sözleşme değil.`,
+          ` Only the types of an open contract of your own can go ahead, and '${skeletonOf}' is not one.`
+        );
+    if (contract && unnamed.length === 0) {
       await this.postEvent({
         projectId,
         from_session: input.session_id,
@@ -513,7 +524,7 @@ export class BrainLanding extends BrainEvolution {
             `Dependency gate: some dependencies have not 'landed' yet (${missingDeps
             .map((m) => `${m.kind}:${m.id}=${m.current_status}`)
             .join(", ")}).`
-          ),
+          ) + typesFirst,
           latest_main_sha: latestMainSha
         };
       }

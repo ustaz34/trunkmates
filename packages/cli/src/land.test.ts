@@ -138,6 +138,12 @@ describe("land istemcisi (#8 #20 #21 #24)", () => {
     assert.equal(acquire.body?.task_id, "task-42");
   });
 
+  it("tipler beklemeden inemiyorsa sunucunun söylediği neden gösterilir", async () => {
+    const missing = [{ kind: "contract", id: "cart-api", current_status: "locked" }];
+    mockFetch((c) => (c.path === "landing/acquire" ? { body: { ...acquireResult("waiting_dependency"), missing, reason: "page.ts is not in files" } } : { body: { ok: true } }));
+    await assert.rejects(attemptLanding({ ...base, api: client(), cwd: os.tmpdir(), skeletonOf: "users-api" }), /page\.ts is not in files/);
+  });
+
   it("kuyrukta beklemekten vazgeçince kayıt abort edilir (finally)", async () => {
     mockFetch((c) => {
       if (c.path === "landing/acquire") return { body: acquireResult("waiting") };

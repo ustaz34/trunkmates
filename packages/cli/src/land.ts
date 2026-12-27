@@ -391,6 +391,8 @@ export async function attemptLanding(input: LandingAttemptInput): Promise<Landin
     }
 
     if (ticket.status === "waiting_dependency") {
+      // For types alone the reason also says why they could not go ahead.
+      if (input.skeletonOf && ticket.reason) throw new Error(ticket.reason);
       const missingText = (ticket.missing ?? []).map((m) => `${m.kind}:${m.id} (${m.current_status})`).join(", ");
       throw new Error(
         say(

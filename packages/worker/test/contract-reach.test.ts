@@ -277,22 +277,31 @@ describe("whose contract it is, and when its work has landed", () => {
     const p = "cw-mutual";
     for (const [s, task_id, waitsFor] of [["a", "users", "cart-api"], ["b", "cart", "users-api"]] as const) {
       await start(p, s, { task_id });
-      await brain(p).publishContract({ projectId: p, contract_id: `${task_id}-api`, session_id: s, owner_task_id: task_id, spec_json: SPEC });
+      await brain(p).publishContract({ projectId: p, contract_id: `${task_id}-api`, session_id: s, owner_task_id: task_id, spec_json: SPEC, files: ["types.ts", "api.ts"] });
       await brain(p).setTaskDependencies({ projectId: p, task_id, depends_on: [waitsFor] });
     }
-    const ask = (session_id: string, skeleton_of?: string) =>
-      brain(p).acquireLandingToken({ projectId: p, session_id, task_id: "users", lane_id: "web", base_sha: "m0", origin_main_sha: "m0", changed_files: ["types.ts"], skeleton_of });
+    const ask = (session_id: string, skeleton_of?: string, changed_files = ["types.ts"]) =>
+      brain(p).acquireLandingToken({ projectId: p, session_id, task_id: "users", lane_id: "web", base_sha: "m0", origin_main_sha: "m0", changed_files, skeleton_of });
     expect((await ask("a")).status).toBe("waiting_dependency");
     // Only with a contract of one's own: to name somebody else's, or none that exists, is no way past the gate.
     expect((await ask("a", "cart-api")).status).toBe("waiting_dependency");
     expect((await ask("a", "nothing")).status).toBe("waiting_dependency");
-    expect((await ask("stranger", "users-api")).status).toBe("waiting_dependency");
+    const stranger = await ask("stranger", "users-api");
+    expect(stranger.status).toBe("waiting_dependency");
+    expect(stranger.reason).toMatch(/'users-api' öyle bir sözleşme değil/);
+    // And only with files that contract names: the rest of the work waits, and the answer says what to do.
+    const more = await ask("a", "users-api", ["types.ts", "page.ts"]);
+    expect(more.status).toBe("waiting_dependency");
+    expect(more.reason).toMatch(/files[^]*page\.ts/);
     const types = await ask("a", "users-api");
     expect(types.status).toBe("token_granted");
     const said = (await brain(p).getRadar({ projectId: p })).recent_events.map((e) => e.summary).join("\n");
     expect(said).toMatch(/users-api.*cart-api/);
     // The token is for the types: asked for the whole work with the same files, the gate holds.
     expect((await ask("a")).status).toBe("waiting_dependency");
+    // Nobody waits for the types of a contract that has landed.
+    await brain(p).publishContract({ projectId: p, contract_id: "users-api", session_id: "a", status: "landed" });
+    expect((await ask("a", "users-api")).status).toBe("waiting_dependency");
   });
 
   it("closing the task closes what a commit of it left open", async () => {
