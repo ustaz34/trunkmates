@@ -14,7 +14,7 @@ import {
 import { AUTO_SESSION_TASK_DAYS } from "./continuity.js";
 import { currentReceiver, familyOf } from "./inbox.js";
 import { countUse, usageCutoff } from "./usage.js";
-import { type PendingWake } from "./dependents.js";
+import type { PendingWake, StoredContract } from "./dependents.js";
 import { type InterfaceChangeReport, type TouchedFile, CHANGE_MEMORY_DAYS, INTERFACE_NOTICE_KIND, TOUCH_DAYS, forgetLanded, interfaceNotices, recordTouched } from "./interface-notices.js";
 import { errorCutoff } from "./errors.js";
 import { answerCutoff } from "./questions.js";
@@ -321,8 +321,8 @@ export class BrainLanding extends BrainEvolution {
     imports?: string[] | null;
     /** One run of the client; a repeated request of that run gets the same entry back. */
     attempt_id?: string;
-    /** Only the types of a contract land (publish-skeleton): it finishes neither the contract nor the task. */
-    skeleton?: boolean;
+    /** Only the types of this contract land (publish-skeleton): it finishes neither the contract nor the task. */
+    skeleton_of?: string;
     override_reason?: string;
   }): Promise<AcquireLandingResult> {
     const projectId = this.ensureProjectId(input.projectId);
@@ -352,6 +352,7 @@ export class BrainLanding extends BrainEvolution {
     // duplicate that would later be promoted dead. `attempt_id` says what "the same caller" is: two
     // `land` runs of one session are two landings. Without it (older clients) it is the session or task.
     const attemptId = input.attempt_id?.trim() || null;
+    const skeletonOf = input.skeleton_of?.trim() || null;
     const ownLive = this.ctx.storage.sql
       .exec<LandingQueueEntry>(
         `SELECT * FROM landing_queue
@@ -371,7 +372,8 @@ export class BrainLanding extends BrainEvolution {
       ownToken &&
       (ownToken.lane_id !== input.lane_id ||
         ownToken.base_sha !== input.base_sha ||
-        ownToken.changed_files_json !== JSON.stringify(normalizedFiles))
+        ownToken.changed_files_json !== JSON.stringify(normalizedFiles) ||
+        (ownToken.skeleton_of ?? null) !== skeletonOf)
     ) {
       // Not a retry: other work. The old token says nothing about these files, and no gate below has seen them.
       this.ctx.storage.sql.exec(
@@ -414,7 +416,7 @@ export class BrainLanding extends BrainEvolution {
       if (reusable) {
         this.ctx.storage.sql.exec(
           `UPDATE landing_queue
-           SET session_id = ?, task_id = ?, lane_id = ?, base_sha = ?, changed_files_json = ?, imports_json = ?, skeleton = ?,
+           SET session_id = ?, task_id = ?, lane_id = ?, base_sha = ?, changed_files_json = ?, imports_json = ?, skeleton_of = ?,
                status = ?, token_expires_at = NULL, lease_expires_at = ?, last_seen_at = ?, updated_at = ?
            WHERE id = ?`,
           input.session_id,
@@ -423,7 +425,7 @@ export class BrainLanding extends BrainEvolution {
           input.base_sha,
           JSON.stringify(normalizedFiles),
           importsJson,
-          input.skeleton ? 1 : 0,
+          skeletonOf,
           status,
           leaseExpiresAt,
           now,
@@ -433,7 +435,7 @@ export class BrainLanding extends BrainEvolution {
       } else {
         this.ctx.storage.sql.exec(
           `INSERT INTO landing_queue (id, session_id, task_id, lane_id, base_sha, changed_files_json, imports_json, status,
-             token_expires_at, landed_sha, created_at, lease_expires_at, last_seen_at, updated_at, attempt_id, skeleton)
+             token_expires_at, landed_sha, created_at, lease_expires_at, last_seen_at, updated_at, attempt_id, skeleton_of)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)`,
           queueId,
           input.session_id,
@@ -448,14 +450,27 @@ export class BrainLanding extends BrainEvolution {
           now,
           now,
           attemptId,
-          input.skeleton ? 1 : 0
+          skeletonOf
         );
       }
     };
 
-    // Types that land early are what the others wait for: two tasks that need each other's contract would both stand still.
-    const missingDeps = input.skeleton ? [] : this.getTaskMissingDependencies(effectiveTaskId);
-    if (missingDeps.length > 0) {
+    const missingDeps = this.getTaskMissingDependencies(effectiveTaskId);
+    const contract = skeletonOf && missingDeps.length > 0 ? this.ctx.storage.sql.exec<StoredContract>("SELECT * FROM contracts WHERE contract_id = ?", skeletonOf).toArray()[0] : undefined;
+    if (contract && this.isContractOf(contract, input.session_id)) {
+      // Types that land early are what the others wait for: two tasks that need each other's contract would both stand still.
+      await this.postEvent({
+        projectId,
+        from_session: input.session_id,
+        event_type: "INFO",
+        target_scope: "all",
+        summary: say(
+          `'${effectiveTaskId}' görevi beklediği işten önce '${contract.contract_id}' sözleşmesinin tiplerini indiriyor (beklenen: ${missingDeps.map((m) => m.id).join(", ")}).`,
+          `Task '${effectiveTaskId}' lands the types of contract '${contract.contract_id}' before what it waits for (${missingDeps.map((m) => m.id).join(", ")}).`
+        ),
+        payload: { task_id: effectiveTaskId, contract_id: contract.contract_id, bypassed_dependencies: missingDeps }
+      });
+    } else if (missingDeps.length > 0) {
       const overrideReason = input.override_reason?.trim();
       if (overrideReason) {
         await this.postEvent({
@@ -1083,7 +1098,7 @@ export class BrainLanding extends BrainEvolution {
     // Who did the work, and is asked: a commit may land from a terminal, or from a subagent that is gone by now.
     const owner = this.ctx.storage.sql.exec<{ id: string | null }>("SELECT owner_session_id AS id FROM tasks WHERE task_id = ?", entry.task_id).toArray()[0]?.id;
     const by = this.isLive(familyOf(entry.session_id), now) ? familyOf(entry.session_id) : owner;
-    if (entry.skeleton) this.landContracts({ task_id: entry.task_id ?? "", how: "skeleton", by, files: normalizedFiles, now });
+    if (entry.skeleton_of) this.landSkeleton(entry.skeleton_of, by ?? entry.session_id, normalizedFiles);
     else if (entry.task_id) {
       // A task that stands for a session (opened for it, or with a pinned goal) goes on after one of its
       // commits lands; closed, it would be missing where work to take over is listed. Its owner closes it
@@ -1144,7 +1159,7 @@ export class BrainLanding extends BrainEvolution {
       ),
       { changed_at: entry.created_at, actor_ids: [entry.session_id, entry.task_id] }
     );
-    if (!entry.skeleton) this.ctx.storage.sql.exec("DELETE FROM symbol_claims WHERE session_id = ?", entry.session_id);
+    if (!entry.skeleton_of) this.ctx.storage.sql.exec("DELETE FROM symbol_claims WHERE session_id = ?", entry.session_id);
 
     await this.postEvent({
       projectId,

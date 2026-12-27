@@ -156,7 +156,7 @@ describe("a contract published over REST", () => {
 
 describe("whose contract it is, and when its work has landed", () => {
   const SPEC = '{"getUser":"(id: string) => User"}';
-  const land = async (p: string, n: number, who: { session_id: string; task_id?: string; skeleton?: boolean }, ...changed_files: string[]) => {
+  const land = async (p: string, n: number, who: { session_id: string; task_id?: string; skeleton_of?: string }, ...changed_files: string[]) => {
     const t = await brain(p).acquireLandingToken({ projectId: p, lane_id: "web", base_sha: `m${n}`, origin_main_sha: `m${n}`, changed_files, ...who });
     await brain(p).completeLanding({ projectId: p, queue_id: t.queue_id, session_id: who.session_id, landed_sha: `m${n + 1}`, onto_sha: `m${n}`, status: "landed" });
   };
@@ -210,6 +210,8 @@ describe("whose contract it is, and when its work has landed", () => {
     await publish(p, SPEC, { owner_task_id: "api" });
     const again = (session_id: string, extra: object = {}) => brain(p).publishContract({ projectId: p, contract_id: "users-api", owner_task_id: "api", session_id, status: "locked", ...extra });
     expect(await again("other")).toMatchObject({ ok: false, code: "not_owner" });
+    // Nor by not saying who asks.
+    expect(await brain(p).publishContract({ projectId: p, contract_id: "users-api", owner_task_id: "api", status: "locked" })).toMatchObject({ ok: false, code: "not_owner", error: expect.stringContaining("session_id") });
     expect(await again("owner")).toMatchObject({ ok: true });
     expect(await again("other", { takeover_reason: "sahibiyle konuşuldu" })).toMatchObject({ ok: true });
     // Whoever wrote it last has ended: there is nobody left to ask.
@@ -238,13 +240,13 @@ describe("whose contract it is, and when its work has landed", () => {
     const p = "cw-skeleton";
     await start(p, "owner", { task_id: "api" });
     await publish(p, SPEC, { owner_task_id: "api", files: ["src/users.ts"] });
-    await land(p, 0, { session_id: "owner", skeleton: true }, "src/users.ts");
+    await land(p, 0, { session_id: "owner", skeleton_of: "users-api" }, "src/users.ts");
     expect(await status(p)).toBe("proposed");
     await close(p, "api", "owner", "paused");
     expect((await brain(p).getTask({ projectId: p, task_id: "api" }))!.task.status).toBe("paused");
     await brain(p).resumeTask({ projectId: p, task_id: "api", new_session_id: "owner" });
     await brain(p).claimSymbols({ projectId: p, session_id: "owner", file_path: "src/users.ts", symbol_name: "getUser", intent: "yazılıyor", severity: "breaking_contract" });
-    await land(p, 1, { session_id: "owner", task_id: "api", skeleton: true }, "src/users.ts");
+    await land(p, 1, { session_id: "owner", task_id: "api", skeleton_of: "users-api" }, "src/users.ts");
     expect((await brain(p).checkPreEdit({ projectId: p, session_id: "other", file_path: "src/users.ts" })).allowed).toBe(false);
     expect((await brain(p).getTask({ projectId: p, task_id: "api" }))!.task.status).toBe("in_progress");
     await land(p, 2, { session_id: "owner", task_id: "api" }, "src/users.ts");
@@ -257,13 +259,13 @@ describe("whose contract it is, and when its work has landed", () => {
     await brain(p).setPinnedGoal({ projectId: p, session_id: "owner", goal: "uzun iş" });
     const by = { session_id: "owner", task_id: "session-owner" };
     await publish(p, SPEC, { files: ["types.ts", "users.ts"] });
-    await land(p, 0, { ...by, skeleton: true }, "types.ts");
+    await land(p, 0, { ...by, skeleton_of: "users-api" }, "types.ts");
     expect(await status(p)).toBe("proposed");
     await land(p, 1, by, "users.ts");
     expect(await status(p)).toBe("landed");
     // Types and stubs of everything it names: which of them the work still changes, only its owner knows.
     await publish(p, '{"getUser":"(id: number) => User"}');
-    await land(p, 2, { ...by, skeleton: true }, "types.ts", "users.ts");
+    await land(p, 2, { ...by, skeleton_of: "users-api" }, "types.ts", "users.ts");
     await brain(p).markContractSkeletonLanded({ projectId: p, contract_id: "users-api", skeleton_sha: "m3", files: ["types.ts", "users.ts"], session_id: "owner" });
     expect(await next(p, "owner")).toBe("");
     await land(p, 3, by, "users.ts");
@@ -278,9 +280,19 @@ describe("whose contract it is, and when its work has landed", () => {
       await brain(p).publishContract({ projectId: p, contract_id: `${task_id}-api`, session_id: s, owner_task_id: task_id, spec_json: SPEC });
       await brain(p).setTaskDependencies({ projectId: p, task_id, depends_on: [waitsFor] });
     }
-    const ask = (skeleton: boolean) => brain(p).acquireLandingToken({ projectId: p, session_id: "a", task_id: "users", lane_id: "web", base_sha: "m0", origin_main_sha: "m0", changed_files: ["types.ts"], skeleton });
-    expect((await ask(false)).status).toBe("waiting_dependency");
-    expect((await ask(true)).status).toBe("token_granted");
+    const ask = (session_id: string, skeleton_of?: string) =>
+      brain(p).acquireLandingToken({ projectId: p, session_id, task_id: "users", lane_id: "web", base_sha: "m0", origin_main_sha: "m0", changed_files: ["types.ts"], skeleton_of });
+    expect((await ask("a")).status).toBe("waiting_dependency");
+    // Only with a contract of one's own: to name somebody else's, or none that exists, is no way past the gate.
+    expect((await ask("a", "cart-api")).status).toBe("waiting_dependency");
+    expect((await ask("a", "nothing")).status).toBe("waiting_dependency");
+    expect((await ask("stranger", "users-api")).status).toBe("waiting_dependency");
+    const types = await ask("a", "users-api");
+    expect(types.status).toBe("token_granted");
+    const said = (await brain(p).getRadar({ projectId: p })).recent_events.map((e) => e.summary).join("\n");
+    expect(said).toMatch(/users-api.*cart-api/);
+    // The token is for the types: asked for the whole work with the same files, the gate holds.
+    expect((await ask("a")).status).toBe("waiting_dependency");
   });
 
   it("closing the task closes what a commit of it left open", async () => {
@@ -380,6 +392,9 @@ describe("whose contract it is, and when its work has landed", () => {
     await brain(p).postEvent({ projectId: p, from_session: "owner", event_type: "BLOCKED", target_scope: "all", summary: "yayın durdu" });
     await publish(p, SPEC);
     expect(await next(p, "s0")).toContain("[SÖZLEŞME YAYINLANDI]");
+    // Words of ours further down in somebody else's payload do not take their event off the radar.
+    await brain(p).postEvent({ projectId: p, from_session: "s1", event_type: "INFO", target_scope: "all", summary: "saklı", payload: { x: { notice: "contract_news" } } });
+    expect((await brain(p).getRadar({ projectId: p })).recent_events.map((e) => e.summary)).toContain("saklı");
     await publish(p, '{"getUser":"(id: number) => User"}');
     expect(await next(p, "s0")).not.toContain("users-api");
     expect((await start(p, "late")).additionalContext).toContain("yayın durdu");

@@ -2,7 +2,7 @@ import { normalizeRepoPath, redactSecrets, say } from "@agent-brain/shared";
 import { BrainHandoff } from "./handoff.js";
 import { truncateUtf8Bytes } from "./codec.js";
 import { type StoredContract, fileList } from "./dependents.js";
-import { callerTasks, familyOf, joinTaskIfNone } from "./inbox.js";
+import { familyOf, joinTaskIfNone } from "./inbox.js";
 import { TOUCH_DAYS } from "./interface-notices.js";
 import { DAY_MS } from "./retention.js";
 import type {
@@ -67,7 +67,7 @@ export class BrainContracts extends BrainHandoff {
       )
       .toArray()[0];
     const me = call.session_id?.trim() ? familyOf(call.session_id.trim()) : null;
-    const isMine = !!existing && !!me && (existing.published_by === me || callerTasks(this.ctx.storage.sql, me, null).includes(existing.owner_task_id));
+    const isMine = !!existing && !!me && this.isContractOf(existing, me);
     const owner_task_id = call.owner_task_id?.trim() || (isMine ? existing.owner_task_id : await this.taskOf(projectId, call.session_id)) || existing?.owner_task_id;
     const spec_json = call.spec_json === undefined ? existing?.spec_json : redactSecrets(call.spec_json);
     if (!owner_task_id || spec_json === undefined) {
@@ -99,15 +99,15 @@ export class BrainContracts extends BrainHandoff {
     const takeoverReason = input.takeover_reason?.trim() || "";
     // Naming the task that owns it is not owning it: somebody else may be at work on that task, or have written it for that task.
     const owner = existing ? this.liveSessionOn(existing.owner_task_id, input.session_id?.trim() || "", now) : null;
-    const writer = existing?.published_by && me && !isMine && this.isLive(existing.published_by, now) ? existing.published_by : null;
+    const writer = existing?.published_by && !isMine && this.isLive(existing.published_by, now) ? existing.published_by : null;
     const isTakeover = !!existing && (existing.owner_task_id !== input.owner_task_id || owner !== null || writer !== null);
     if (isTakeover && !takeoverReason) {
       return {
         ok: false,
         code: "not_owner",
         error: say(
-          `Sözleşme '${input.contract_id}' '${existing.owner_task_id}' görevine ait${owner ? ` ve o görevde '${owner}' oturumu çalışıyor` : writer ? ` ve onu '${writer}' oturumu yazdı` : ""}. ${owner && !input.session_id ? "O oturum sizseniz session_id verin. " : ""}Sahipliği devralmak için takeover_reason verin (kayda geçer).`,
-          `Contract '${input.contract_id}' belongs to task '${existing.owner_task_id}'${owner ? ` and session '${owner}' is working on that task` : writer ? ` and session '${writer}' wrote it` : ""}. ${owner && !input.session_id ? "If that session is you, pass session_id." : ""}To take it over, give takeover_reason (it is recorded).`
+          `Sözleşme '${input.contract_id}' '${existing.owner_task_id}' görevine ait${owner ? ` ve o görevde '${owner}' oturumu çalışıyor` : writer ? ` ve onu '${writer}' oturumu yazdı` : ""}. ${(owner ?? writer) && !input.session_id ? "O oturum sizseniz session_id verin. " : ""}Sahipliği devralmak için takeover_reason verin (kayda geçer).`,
+          `Contract '${input.contract_id}' belongs to task '${existing.owner_task_id}'${owner ? ` and session '${owner}' is working on that task` : writer ? ` and session '${writer}' wrote it` : ""}. ${(owner ?? writer) && !input.session_id ? "If that session is you, pass session_id. " : ""}To take it over, give takeover_reason (it is recorded).`
         ),
         current_version: existing.version,
         owner_task_id: existing.owner_task_id

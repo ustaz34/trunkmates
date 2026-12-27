@@ -261,7 +261,7 @@ export class BrainClient {
     origin_main_sha?: string;
     changed_files: string[];
     imports?: string[] | null;
-    skeleton?: boolean;
+    skeleton_of?: string;
     override_reason?: string;
     attempt_id?: string;
   }): Promise<AcquireLandingResult> {

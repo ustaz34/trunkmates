@@ -31,6 +31,12 @@ export class BrainDependents extends BrainMemory {
   /** The outbox and its alarm live further up (BrainWake); nothing waits for the network here. */
   protected async startWakes(_wakes: PendingWake[]): Promise<void> {}
 
+  /** The session wrote this contract, or has the task that owns it. To name that task in a call is neither. */
+  protected isContractOf(contract: Pick<StoredContract, "owner_task_id" | "published_by">, sessionId: string): boolean {
+    const me = familyOf(sessionId);
+    return contract.published_by === me || callerTasks(this.ctx.storage.sql, me, null).includes(contract.owner_task_id);
+  }
+
   protected getTaskMissingDependencies(taskId: string | null | undefined): MissingDependency[] {
     if (!taskId) return [];
     const row = this.ctx.storage.sql.exec<{ depends_on_json: string | null }>("SELECT depends_on_json FROM tasks WHERE task_id = ?", taskId).toArray()[0];
@@ -77,15 +83,13 @@ export class BrainDependents extends BrainMemory {
    * The contracts of a task, and of the session that does its work, after
    * - `closed`: the task was closed by hand, and its contracts with it;
    * - `unit`: a commit landed that is the whole of the task, and with it a contract that names no files;
-   * - `commit`: a commit landed and the work goes on;
-   * - `skeleton`: only types landed. That finishes nothing, but they need not land again, unless they
-   *   are all the contract names.
+   * - `commit`: a commit landed and the work goes on.
    * A contract that names its files lands once they all have, in commits of those who do its work. What
    * cannot be counted is asked, once per version, of the one who knows: a contract without files, a
    * folder something landed in, a contract its writer wrote for another task and landed a file of, one
    * whose files all came with its skeleton, and what is still open when the task is not.
    */
-  protected landContracts(input: { task_id: string; how: "closed" | "unit" | "commit" | "skeleton"; by?: string | null; files: string[]; now: number }): {
+  protected landContracts(input: { task_id: string; how: "closed" | "unit" | "commit"; by?: string | null; files: string[]; now: number }): {
     landed: string[];
     unsaid: Array<{ contract_id: string; left: string[] }>;
   } {
@@ -102,11 +106,6 @@ export class BrainDependents extends BrainMemory {
         by
       )
       .toArray()) {
-      if (input.how === "skeleton") {
-        const rest = fileList(c.files_left_json).filter((f) => !files.has(f));
-        if (rest.length > 0) sql.exec("UPDATE contracts SET files_left_json = ? WHERE contract_id = ?", JSON.stringify(rest), c.contract_id);
-        continue;
-      }
       const ofTask = c.owner_task_id === input.task_id;
       const own = tasks.has(c.owner_task_id);
       const named = fileList(c.files_json);
@@ -125,6 +124,15 @@ export class BrainDependents extends BrainMemory {
       if (ask) unsaid.push({ contract_id: c.contract_id, left });
     }
     return { landed, unsaid };
+  }
+
+  /** Only types landed. That finishes nothing, but they need not land again, unless they are all the contract names. */
+  protected landSkeleton(contractId: string, sessionId: string, changedFiles: string[]): void {
+    const c = this.ctx.storage.sql.exec<StoredContract>("SELECT * FROM contracts WHERE contract_id = ? AND status != 'landed'", contractId).toArray()[0];
+    if (!c || !this.isContractOf(c, sessionId)) return;
+    const files = new Set(changedFiles.map(normalizeRepoPath));
+    const rest = fileList(c.files_left_json).filter((f) => !files.has(f));
+    if (rest.length > 0) this.ctx.storage.sql.exec("UPDATE contracts SET files_left_json = ? WHERE contract_id = ?", JSON.stringify(rest), contractId);
   }
 
   /** Who follows a contract learns that it is on main now; a task that waited for it hears so itself. */

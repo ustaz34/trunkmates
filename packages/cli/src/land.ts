@@ -25,7 +25,7 @@ export interface LandingApi {
     origin_main_sha?: string;
     changed_files: string[];
     imports?: string[] | null;
-    skeleton?: boolean;
+    skeleton_of?: string;
     override_reason?: string;
     attempt_id?: string;
   }): Promise<AcquireLandingResult>;
@@ -277,8 +277,8 @@ export interface LandingAttemptInput {
   changedFiles: string[];
   /** Files the changed ones import; null when this cannot be known. */
   imports?: string[] | null;
-  /** Only the types of a contract land; the work goes on. */
-  skeleton?: boolean;
+  /** Only the types of this contract land; the work goes on. */
+  skeletonOf?: string;
   overrideReason?: string;
   /** The commit `changedFiles` and the tests are about; a different HEAD is refused. */
   expectedHead?: string;
@@ -329,7 +329,7 @@ export async function attemptLanding(input: LandingAttemptInput): Promise<Landin
           origin_main_sha: input.originMainSha,
           changed_files: input.changedFiles,
           imports: input.imports,
-          ...(input.skeleton ? { skeleton: true } : {}),
+          ...(input.skeletonOf ? { skeleton_of: input.skeletonOf } : {}),
           override_reason: input.overrideReason
         }),
       sleep

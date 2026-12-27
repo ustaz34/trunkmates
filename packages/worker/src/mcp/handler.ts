@@ -567,9 +567,9 @@ export function buildProjectMcpServer(
         base_sha: z.string().min(1),
         origin_main_sha: z.string().min(1).optional(),
         changed_files: z.array(z.string()),
-        skeleton: z.boolean().optional().describe(say(
-          "true: yalnız bir sözleşmenin tipleri iniyor; ne sözleşme ne görev bitmiş sayılır.",
-          "true: only the types of a contract land; neither the contract nor the task counts as finished."
+        skeleton_of: z.string().max(200).optional().describe(say(
+          "Yalnız bu sözleşmenin (contract_id) tipleri iniyorsa: ne sözleşme ne görev bitmiş sayılır.",
+          "Set when only the types of this contract (contract_id) land: neither the contract nor the task counts as finished."
         )),
         override_reason: z.string().optional(),
         session_id: z.string().optional(),
@@ -587,7 +587,7 @@ export function buildProjectMcpServer(
         base_sha: args.base_sha,
         origin_main_sha: args.origin_main_sha,
         changed_files: args.changed_files,
-        skeleton: args.skeleton,
+        skeleton_of: args.skeleton_of,
         override_reason: args.override_reason
       });
       return respond(res, sid);

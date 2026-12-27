@@ -515,8 +515,8 @@ export const SCHEMA_MIGRATIONS: SchemaMigration[] = [
       ensureCol("contracts", "asked_version", "INTEGER NOT NULL DEFAULT 0");
       // The session that wrote it last: the owner may be a task no session has joined.
       ensureCol("contracts", "published_by", "TEXT");
-      // Only the types of a contract land (publish-skeleton): the work they are for goes on.
-      ensureCol("landing_queue", "skeleton", "INTEGER NOT NULL DEFAULT 0");
+      // Only the types of this contract land (publish-skeleton): the work they are for goes on.
+      ensureCol("landing_queue", "skeleton_of", "TEXT");
     }
   }
 ];

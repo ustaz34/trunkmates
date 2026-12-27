@@ -200,8 +200,8 @@ export type LandingQueueEntry = {
   token_expires_at: number | null;
   landed_sha: string | null;
   created_at: number;
-  /** 1: only the types of a contract landed (publish-skeleton). */
-  skeleton?: number;
+  /** Only the types of this contract land (publish-skeleton). */
+  skeleton_of?: string | null;
 };
 
 export interface RadarSummary {

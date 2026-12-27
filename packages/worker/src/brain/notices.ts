@@ -52,8 +52,9 @@ export type NoticeName = keyof typeof NOTICES;
 /**
  * SQL: leaves out the announcements of contracts, one event for each session at work. Lists of what
  * happened lately show the publication itself; the copies would push everything else out of them.
+ * Only the field that withoutNotice() takes out counts: found anywhere else, it would let an agent hide an event.
  */
-export const NOT_A_COPY = `instr(COALESCE(payload_json, ''), '"notice":"contract_news"') = 0`;
+export const NOT_A_COPY = `COALESCE(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.notice') END, '') <> 'contract_news'`;
 
 /** What to say about this event, if it is one of ours. */
 export function adviceFor(event: { payload_json?: string | null }): string | null {

@@ -941,7 +941,7 @@ async function answerRestApi(request: Request, env: Env, projectId: string, subP
           origin_main_sha: z.string().min(1).optional(),
           changed_files: z.array(z.string()),
           imports: z.array(z.string().max(1000)).max(5000).nullable().optional(),
-          skeleton: z.boolean().optional(),
+          skeleton_of: z.string().min(1).max(200).optional(),
           override_reason: z.string().optional(),
           attempt_id: z.string().min(1).max(64).optional()
         })
