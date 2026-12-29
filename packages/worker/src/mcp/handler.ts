@@ -1,5 +1,5 @@
 import { withoutNotice } from "../brain/notices.js";
-import { MCP_ANSWER_BUDGET, cardView, contractsView, fit, impactView, lean, memoryView, radarView } from "./answer.js";
+import { MCP_ANSWER_BUDGET, cardView, contractsView, fit, impactView, lean, memoryView, radarView, receipt } from "./answer.js";
 import { serverInstructions } from "./instructions.js";
 import { ERROR_ID } from "../brain/errors.js";
 import { ScopePathSchema } from "../brain/path-scope.js";
@@ -343,7 +343,7 @@ export function buildProjectMcpServer(
         payload: withoutNotice(args.payload)
       });
       const note = await stub.scopeNote({ projectId, target_scope: args.target_scope });
-      return respond({ ...event, ...(note ? { note } : {}) }, sid);
+      return respond({ ...receipt(event), ...(note ? { note } : {}) }, sid);
     }
   );
 
@@ -426,7 +426,7 @@ export function buildProjectMcpServer(
       if (!saved.ok) {
         return errorResult(JSON.stringify(saved));
       }
-      return respond(saved, sid);
+      return respond({ ...saved, item: receipt(saved.item) }, sid);
     }
   );
 
@@ -477,7 +477,7 @@ export function buildProjectMcpServer(
         takeover: args.takeover,
         takeover_reason: args.takeover_reason
       });
-      return respond(result, sid);
+      return respond({ ...result, task: receipt(result.task) }, sid);
     }
   );
 
@@ -633,7 +633,7 @@ export function buildProjectMcpServer(
         session_id: sid
       });
       if (!res.ok) return errorResult(res.error);
-      return respond(res, sid);
+      return respond({ ...res, entry: receipt(res.entry), promoted_next: receipt(res.promoted_next) }, sid);
     }
   );
 
@@ -700,7 +700,7 @@ export function buildProjectMcpServer(
       if (!res.ok) {
         return errorResult(JSON.stringify(res));
       }
-      return respond(res, sid);
+      return respond({ ...res, contract: receipt(res.contract) }, sid);
     }
   );
 
@@ -838,7 +838,7 @@ export function buildProjectMcpServer(
     },
     async (args) => {
       const ext = await stub.registerExtension({ projectId, ...args });
-      return respond(ext);
+      return respond(receipt(ext));
     }
   );
 
@@ -889,7 +889,7 @@ export function buildProjectMcpServer(
         ...args,
         created_by: args.created_by ?? headerSessionId ?? "mcp"
       });
-      return respond(proposal);
+      return respond(receipt(proposal));
     }
   );
 
@@ -923,7 +923,7 @@ export function buildProjectMcpServer(
         tried_approach: args.tried_approach,
         why_failed: args.why_failed
       });
-      return respond(rec, sid);
+      return respond(receipt(rec), sid);
     }
   );
 
@@ -981,7 +981,7 @@ export function buildProjectMcpServer(
       });
       if (!res.ok) return errorResult(res.error);
       // Flat record as before, plus where it went (a session target says whether it is idle).
-      return respond({ ...res.message, target: res.target }, sid);
+      return respond({ ...receipt(res.message), target: res.target }, sid);
     }
   );
 
@@ -1040,7 +1040,7 @@ export function buildProjectMcpServer(
           content: [{ type: "text" as const, text: res.error }]
         };
       }
-      return respond(res, sid);
+      return respond({ ...res, message: receipt(res.message) }, sid);
     }
   );
 
@@ -1104,7 +1104,7 @@ export function buildProjectMcpServer(
           content: [{ type: "text" as const, text: res.error }]
         };
       }
-      return respond(res, sid);
+      return respond({ ...res, contract: receipt(res.contract) }, sid);
     }
   );
 
@@ -1175,9 +1175,7 @@ export function buildProjectMcpServer(
                     waited_ms: Date.now() - startedAt,
                     ...(advice ? { _brain_advice: advice } : {}),
                     alerts: { trust: AGENT_CONTENT_TRUST, notice: agentContentNotice(), ...(sanitizeDeep(written) as object) }
-                  },
-                  null,
-                  2
+                  }
                 )
               }
             ]
@@ -1194,9 +1192,7 @@ export function buildProjectMcpServer(
                     woke: false,
                     waited_ms: elapsed,
                     hint: say("Bekleyen yeni olay yok; tekrar çağırabilir veya handoff yapabilirsiniz.", "No new event is waiting; call again or hand off.")
-                  },
-                  null,
-                  2
+                  }
                 )
               }
             ]
@@ -1317,7 +1313,7 @@ export function buildProjectMcpServer(
         resolved_by: sid ?? undefined
       });
       if (!rec) return errorResult(say(`Dead-end bulunamadı: '${args.id}'`, `Dead end not found: '${args.id}'`));
-      return respond(rec, sid);
+      return respond(receipt(rec), sid);
     }
   );
 
@@ -1353,7 +1349,7 @@ export function buildProjectMcpServer(
       });
       if (!item) return errorResult(say(`Hafıza kaydı bulunamadı: '${args.id}'`, `Memory not found: '${args.id}'`));
       if ("rejected" in item) return errorResult(item.error);
-      return respond(item, sid);
+      return respond(receipt(item), sid);
     }
   );
 

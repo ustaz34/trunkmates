@@ -1,6 +1,6 @@
 {
   "name": "@agent-brain/shared",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Shared TypeScript types, Zod schemas, and lane glob utilities for Trunkmates",
   "type": "module",
   "main": "./dist/index.js",

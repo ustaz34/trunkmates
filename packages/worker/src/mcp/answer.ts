@@ -109,6 +109,24 @@ export function memoryView<T extends MemoryItem>(item: T): T {
   };
 }
 
+/** Of a task: what resume_task brings to whoever takes it over. */
+const FOR_THE_NEXT = new Set(["handoff_snapshot_json", "verbatim_tail_json"]);
+const RECEIPT_TEXT = 200;
+
+/**
+ * The row an agent has just written, as the answer: what was kept where. It knows its own text, so of a long
+ * one only the beginning comes back. For the row alone: what the brain has to say about it stays whole.
+ */
+export function receipt<T>(row: T): T {
+  const walk = (v: unknown): unknown => {
+    if (typeof v === "string") return cutText(v, RECEIPT_TEXT);
+    if (Array.isArray(v)) return first(v, 20).map(walk);
+    if (!v || typeof v !== "object") return v;
+    return Object.fromEntries(Object.entries(v).filter(([k]) => !FOR_THE_NEXT.has(k)).map(([k, x]) => [k, walk(x)]));
+  };
+  return walk(row) as T;
+}
+
 const NEIGHBOURS = 60;
 
 /** Who uses the file and what it uses, by name: the same as the edges say, without repeating the file in each. */

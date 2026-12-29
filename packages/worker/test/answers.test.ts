@@ -210,6 +210,43 @@ describe("text of another agent", () => {
   });
 });
 
+describe("the answer to what an agent wrote", () => {
+  it("says what was kept where, and does not read its own text back to it", async () => {
+    const p = "an-written";
+    const long = `first words ${"word ".repeat(2000)}`;
+    await brain(p).registerSession({ projectId: p, session_id: "a", environment: "local" });
+    await brain(p).registerSession({ projectId: p, session_id: "b", environment: "local" });
+    const short = async (name: string, args: object, where: (d: Record<string, any>) => unknown) => {
+      const r = await tool(p, name, { session_id: "a", ...args });
+      expect(r.failed, `${name}: ${r.text.slice(0, 300)}`).toBe(false);
+      expect(r.text.length, name).toBeLessThan(3000); // what others wrote may come with it
+      expect(where(r.data), `${name}: ${r.text}`).toBeTruthy();
+      return r.data;
+    };
+    const { item } = await short("memory_save", { category: "pitfall", content: long }, (d) => d.item.id);
+    expect(item.content).toMatch(/^first words .*…\[\+\d+\]$/s);
+    await short("review_memory", { id: item.id, still_valid: true, note: long }, (d) => d.id === item.id);
+    await short("publish_contract", { contract_id: "c", owner_task_id: "t", spec_json: long }, (d) => d.contract.contract_id === "c" && d.contract.version === 1);
+    await short("publish_skeleton", { contract_id: "c", skeleton_sha: "abc", files: ["src/a.ts"] }, (d) => d.ok);
+    await short("post_event", { event_type: "INFO", summary: "x", payload: { text: long } }, (d) => d.id);
+    const dead = await short("report_dead_end", { symptom: long, tried_approach: long, why_failed: long, scope_paths: ["src/a.ts"] }, (d) => d.id);
+    await short("resolve_dead_end", { id: dead.id, resolution: long }, (d) => d.status === "resolved");
+    const asked = await short("ask_agent", { to_session_id: "b", question: long }, (d) => d.id && d.target);
+    await short("reply_agent", { session_id: "b", message_id: asked.id, answer: long }, (d) => d.ok);
+    await short("register_extension", { key: "k", kind: "playbook", schema_or_body: long }, (d) => d.key === "k");
+    await short("propose_brain_upgrade", { title: "t", friction_evidence: long, proposed_change: long, acceptance_criteria: long }, (d) => d.id);
+
+    // A task that has been worked on: its last turns are for whoever takes it over.
+    const snapshot = { task_id: "t", original_goal: "goal", current_cursor: { phase: "testing", next_immediate_action: long }, workspace_ref: { base_main_sha: "s" }, updated_at: Date.now() };
+    await tool(p, "save_handoff", { session_id: "a", task_id: "t", snapshot });
+    await inBrain(p, (sql) => void sql.exec("UPDATE tasks SET verbatim_tail_json = ? WHERE task_id = 't'", JSON.stringify([{ summary: "turn", raw_output: long }])));
+    await short("save_handoff", { task_id: "t", snapshot, status: "landed" }, (d) => d.task.task_id === "t" && d.task.status === "landed" && !("verbatim_tail_json" in d.task));
+    // What the brain has to say about it stays whole, however long.
+    const kept = await tool(p, "get_contracts", { contract_id: "c" });
+    expect(kept.data.contracts[0].spec_json).toBe(long);
+  });
+});
+
 describe("an answer of any tool", () => {
   it("keeps the brain's own books, and what is empty, to itself; a time can be read", () => {
     expect(lean({ id: "x", vector_error: null, vector_attempts: 3, reviewed_at: null, count: 0, ok: false, list: [], created_at: Date.UTC(2026, 11, 29, 13, 5, 9), rows: [{ a: null, b: 1 }] })).toEqual({
