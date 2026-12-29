@@ -120,6 +120,8 @@ describe("the landing that changes its own tests, in a repository", () => {
     git(dir, "checkout", "-q", "main");
     commit({ ".agent-brain.json": "{ bozuk" });
     assert.equal(without("bozuk", { ".agent-brain.json": lanes }), 3, "lanes that cannot be read are not lanes that were never there");
+    git(dir, "checkout", "-q", "main");
+    assert.equal(without("bozuk-ve", { ".agent-brain.json": lanes, "package.json": JSON.stringify({ scripts: { test: "true" } }) }), 4, "nor do they hide what else changed");
   });
 
   it("a second change of the same settings is another question", () => {

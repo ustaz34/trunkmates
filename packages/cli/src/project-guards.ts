@@ -105,9 +105,10 @@ export function lanesFrom(text: string): AgentBrainConfig | null {
 export function changedTests(before: (file: string) => string | null, now: AgentBrainConfig, changed: string[], tracked: string[], read: (file: string) => string | null): string[] {
   const text = before(".agent-brain.json");
   if (text === null) return []; // not in the base commit: there is nothing it could weaken
-  const old = lanesFrom(text);
-  if (!old) return [say(".agent-brain.json › dalın başladığı commit'teki hâli okunamıyor", ".agent-brain.json › as it was where the branch started, it cannot be read")];
   const out = new Set<string>();
+  const readable = lanesFrom(text);
+  if (!readable) out.add(say(".agent-brain.json › dalın başladığı commit'teki hâli okunamıyor", ".agent-brain.json › as it was where the branch started, it cannot be read"));
+  const old = readable ?? now; // the lanes cannot be compared then; the scripts behind them still can
   if (changed.includes(".agent-brain.json")) {
     // Lanes that share a command also share how it is judged, and which one decides depends on the files of
     // a landing, also of a later one. One rule for all of them: it has to stay. More than one, an unset one

@@ -156,6 +156,8 @@ describe("somebody else's project", () => {
     // The script behind the command, also through another one; other scripts do not matter.
     const pkg = (scripts: object) => JSON.stringify({ scripts });
     const was = { test: "npm run unit", unit: "vitest run", build: "vite build" };
+    // Whoever is asked about settings that cannot be read also sees the script that changed with them.
+    assert.deepEqual(changedTests((f) => (f === FILE ? "{ bozuk" : pkg(was)), old, [FILE, "package.json"], [], () => pkg({ ...was, unit: "true" })).slice(1), ["package.json › unit"]);
     const script = (now: object) => changedTests((f) => (f === FILE ? JSON.stringify(old) : pkg(was)), old, ["package.json"], [], () => pkg(now));
     assert.deepEqual(script({ ...was, build: "x" }), []);
     assert.deepEqual(script({ ...was, unit: "true" }), ["package.json › unit"]);
