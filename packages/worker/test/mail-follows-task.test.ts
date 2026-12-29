@@ -142,6 +142,18 @@ describe("who holds a task", () => {
     expect(Object.fromEntries(await list())).toEqual({ "süren": false, biten: false });
   });
 
+  it("a session that landed in its first turn, before it had a task, is not left behind as open work", async () => {
+    const p = "first-turn";
+    await sessions(p, "a", "b", "c");
+    for (const s of ["a", "b"]) await sql(p, "INSERT INTO landing_queue (id, session_id, task_id, lane_id, base_sha, changed_files_json, status, created_at) VALUES (?, ?, NULL, 'l', 'b', '[]', 'landed', 1)", `q-${s}`, s);
+    for (const s of ["a", "b", "c"]) await handoff(p, `t-${s}`, s);
+    // What somebody named is finished when they say so; what the brain opened for a session goes by the session.
+    await sql(p, "UPDATE tasks SET auto_session = 1 WHERE task_id IN ('t-a', 't-c')");
+    for (const s of ["a", "b", "c"]) await brain(p).endSession({ projectId: p, session_id: s });
+    const list = (await brain(p).getRadar({ projectId: p })).open_tasks;
+    expect(Object.fromEntries(list.map((t) => [t.task_id, t.looks_done ?? false]))).toEqual({ "t-a": true, "t-b": false, "t-c": false });
+  });
+
   it("a subagent's handoff leaves the task with its main session", async () => {
     const p = "sub-save";
     await sessions(p, "main", "main~s1");

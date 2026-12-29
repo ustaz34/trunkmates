@@ -18,7 +18,7 @@ import {
   runLaneCommand,
   sweepDeadBaselines
 } from "./baseline.js";
-import { runShellCommand } from "./git.js";
+import { runShellCommand, waitsForChanges } from "./git.js";
 import { parseJunitFailures } from "./junit.js";
 import { type WorkerLimits, computeWorkers, fillWorkers } from "./resources.js";
 
@@ -75,6 +75,46 @@ describe("süreç: süre sınırı ve askıda kalanlar", () => {
     assert.equal(r.ok, false);
     assert.equal(r.exitCode, 124);
     assert.ok(Date.now() - t < 15_000);
+  });
+  it("izleme kipinde kalan komut durdurulur; ara veren ya da izlemeyi yalnız anan durdurulmaz; uzun sessizlik söylenir", async () => {
+    const run = (js: string, more = {}) => runShellCommand(`node -e "${js}"`, process.cwd(), { echo: false, endsByItself: true, watchingMs: 1500, ...more });
+    const stays = await run("console.log('Tests 3 passed');console.log('PASS  Waiting for file changes...');setInterval(()=>{},1000)");
+    assert.deepEqual([stays.ok, stays.watching, stays.timedOut], [false, true, false]);
+    assert.match(stays.output, /izleme kipi/);
+    const goesOn = await run("console.log('watching for changes: ok');let n=0;const i=setInterval(()=>{console.log('test '+ ++n);if(n>7)clearInterval(i)},400)");
+    assert.deepEqual([goesOn.ok, goesOn.watching], [true, false]);
+    const named = await run("console.log('ok 1 - shows a waiting for changes badge');setTimeout(()=>{},2600)");
+    assert.deepEqual([named.ok, named.watching], [true, false]);
+    const quiet: number[] = [];
+    const slow = await run("setTimeout(()=>{},1600)", { quietMs: 500, onQuiet: (ms: number) => quiet.push(ms) });
+    assert.equal(slow.ok, true);
+    assert.ok(quiet.length >= 2 && quiet.length <= 4 && quiet[1]! > quiet[0]!, JSON.stringify(quiet));
+  });
+  it("izleme kipinin son sözünü tanır, onu anan bir test adını değil", () => {
+    const esc = "\u001b";
+    const waits = [
+      ` ${esc}[42m PASS ${esc}[49m ${esc}[32mWaiting for file changes...${esc}[39m\n       press h to show help, press q to quit\n`,
+      " FAIL  Tests failed. Watching for file changes...\n       press h to show help, press q to quit\n",
+      "Ran all test suites.\n\nWatch Usage: Press w to show more.",
+      "Watch Usage\n › Press a to run all tests.\n › Press f to run only failed tests.\n › Press q to quit watch mode.\n › Press Enter to trigger a test run.\n",
+      "  2 passing (4ms)\n\nℹ [mocha] waiting for changes...\n",
+      "Completed running 'test/a.test.mjs'. Waiting for file changes before restarting...\n",
+      "[12:00:01 AM] Found 0 errors. Watching for file changes.\n",
+      "[nodemon] clean exit - waiting for changes before restart\n",
+      "[nodemon] app crashed - waiting for file changes before starting...\n",
+      "Waiting for file changes...\n"
+    ];
+    const ends = [
+      "ok 1 - shows a waiting for changes badge\n",
+      " ✓ waiting for changes\n",
+      " ✓ stops once. Waiting for file changes...\n",
+      "ok 2 - waiting for file changes\n",
+      "  ✓ prints 'to quit watch mode' (3 ms)\n",
+      "✓ Watch Usage is shown once\n",
+      `PASS  Waiting for file changes...\n${"rerun src/a.test.ts\n".repeat(20)}`
+    ];
+    for (const s of waits) assert.equal(waitsForChanges(s), true, s);
+    for (const s of ends) assert.equal(waitsForChanges(s), false, s);
   });
   it("çıktı borusunu tutan torun süreç sonucu süresiz bekletmez", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ab-torun-"));

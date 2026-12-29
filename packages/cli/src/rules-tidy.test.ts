@@ -492,6 +492,18 @@ describe("tidying up without losing anything", { concurrency: 6 }, () => {
     assert.deepEqual(compareRules(dir, check(dir))!.lost.map((l) => l.what), ["npm run seed"]);
   }));
 
+  it("nor is one whose folder is spelled another way in git, or when git cannot say", withRepo({
+    "CLAUDE.md": "Mine.\n",
+    ".Agent-Brain-Local/Rules-9999-01-01T00-00-00/copy.json": JSON.stringify({ at: "9999-01-01T00:00:00Z", lines: 1, chars: 0, files: [] })
+  }, (dir) => {
+    fs.renameSync(path.join(dir, ".Agent-Brain-Local", "Rules-9999-01-01T00-00-00"), path.join(dir, ".Agent-Brain-Local", "rules-9999-01-01T00-00-00"));
+    assert.equal(compareRules(dir, check(dir)), null);
+    saveRules(dir, check(dir));
+    assert.ok(compareRules(dir, check(dir)));
+    fs.writeFileSync(path.join(dir, ".git", "index"), "broken");
+    assert.equal(compareRules(dir, check(dir)), null);
+  }));
+
   it("a long report does not go through a link either", { skip: LINKS }, withRepo({ "CLAUDE.md": Array.from({ length: 60 }, (_, i) => `Port ${9000 + i} is for shop ${i}.`).join("\n") }, async (dir) => {
     write(`${dir}-home`, { "keep.txt": "Keep.\n" });
     const { at } = saveRules(dir, check(dir));

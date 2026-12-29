@@ -213,8 +213,8 @@ function warn(reason, body) {
   const text =
     say(
       "[Trunkmates UYARI] Ortak beyne ulaşılamadı (" + reason + "); koordinasyon (kilit, radar, uyarılar) bu sürerken devre dışı. " +
-    "Paralel çalışan ajanlarla çakışmamak için dikkatli ilerle. Sürerse saatte bir yeniden söylenir.",
-      "[Trunkmates WARNING] The shared brain could not be reached (" + reason + "); coordination (locks, radar, warnings) is off while this lasts. Take care not to collide with agents working in parallel. If it goes on, you are told again once an hour."
+    "İşine devam et ve commit'le; paralel çalışan ajanlarla çakışmamaya dikkat et. İniş ('trunkmates land') beyin dönünce yapılır: yerine ana dala elle push yapma. Sürerse saatte bir yeniden söylenir.",
+      "[Trunkmates WARNING] The shared brain could not be reached (" + reason + "); coordination (locks, radar, warnings) is off while this lasts. Go on with your work and commit it; take care not to collide with agents working in parallel. Landing ('trunkmates land') waits until the brain is back: do not push to the main branch by hand instead. If it goes on, you are told again once an hour."
     );
   const name = EVENT_NAMES[EVENT];
   const envNote = allNotes();
@@ -257,7 +257,9 @@ function git(args, cwd, keepWhitespace, orNull) {
 // Files only this user can read. The system temp folder is shared: another user could plant or read them there.
 function privateDir(name) {
   const dir = path.join(os.homedir(), ".agent-brain", name);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } catch {} // no note can be kept then; the step still goes to the brain ('doctor' says so)
   return dir;
 }
 
@@ -398,14 +400,100 @@ function namedCheckouts(own, command, cwd) {
 const midMerge = (gitDir) => ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"].some((n) => fs.existsSync(path.join(gitDir, n)));
 const headOf = (root) => git(["rev-parse", "--verify", "-q", "HEAD"], root);
 
-/** What a command did in one checkout: files it edited, and files it put back. */
-function commandEffects(b, defaultBranch) {
-  const none = { changed: [], edited: [], restored: [], committed: [] };
+// --- Others in the same folder -------------------------------------------------------------
+// Two sessions opened in one folder see each other's files appear. A file another one wrote while a command
+// of this one ran is not that command's work. Every session keeps its own note per folder, on this computer.
+const FOLDER_NOTE_MS = 60 * 60 * 1000;
+const NEIGHBOUR_MS = 15 * 60 * 1000;
+const shortHash = (s, n) => crypto.createHash("sha256").update(s).digest("hex").slice(0, n);
+const folderNote = (input, root) => path.join(privateDir("folders"), shortHash(path.resolve(root), 16) + "-" + shortHash([input.session_id || "", input.agent_id || ""].join("|"), 12) + ".json");
+/** change(note): what this step adds to the note of this session about the folder. */
+function noteInFolder(input, root, change) {
+  if (!input.session_id || !root) return;
+  try {
+    const file = folderNote(input, root);
+    const old = readJson(file) || {};
+    const fresh = (all) => Object.fromEntries(Object.entries(all || {}).filter(([, v]) => Date.now() - v.at < FOLDER_NOTE_MS).slice(-200));
+    const note = { session: String(input.session_id), at: Date.now(), files: fresh(old.files), shells: fresh(old.shells), told: old.told || [] };
+    change(note);
+    fs.writeFileSync(file, JSON.stringify(note), { mode: 0o600 });
+  } catch {}
+}
+/** The notes of the others in this folder. */
+function neighbours(input, root) {
+  try {
+    const own = path.basename(folderNote(input, root));
+    const dir = privateDir("folders");
+    return fs.readdirSync(dir).filter((n) => n !== own && n.startsWith(own.slice(0, 17))).map((n) => readJson(path.join(dir, n))).filter((n) => n && n.files && n.shells);
+  } catch {
+    return [];
+  }
+}
+/** A session that ended is nobody's neighbour, and neither are its helpers. */
+function leaveFolders(sessionId) {
+  try {
+    const dir = privateDir("folders");
+    for (const n of fs.readdirSync(dir)) {
+      const note = readJson(path.join(dir, n));
+      if (note && note.session === String(sessionId)) fs.rmSync(path.join(dir, n), { force: true });
+    }
+  } catch {}
+}
+/** What looks like a file in a command. */
+const filesNamedIn = (command) =>
+  [...new Set((String(command || "").slice(0, 20000).match(/[^\s"'<>|;&()=]+/g) || []).filter((t) => /[./\\]/.test(t) && t.length < 200).map((t) => t.replace(/\\/g, "/").replace(/^\.\//, "")))].slice(0, 60);
+const namesFile = (names, f) => names.some((n) => n === f || f.endsWith("/" + n) || n.endsWith("/" + f));
+/** Git commands after which files that looked changed no longer do. */
+const SETTLES = /\bgit\s[^|;&]*\b(commit|stash|checkout|switch|restore|reset|merge|rebase|pull|cherry-pick|revert|am)\b|\b(trunkmates|agent-brain)\s+land\b/;
+/** What the others in this folder have to know of a command: the files it may write, and whether it settles changes. */
+function shellNote(command) {
+  const text = String(command || "").slice(0, 20000);
+  const settles = SETTLES.test(text);
+  const redirects = />/.test(text.replace(/"[^"]*"|'[^']*'/g, "").replace(/\d?>&\d|&?\d?>+\s*(\/dev\/null|\$null|nul)\b/gi, ""));
+  const reads = !settles && !redirects && flatSteps(text).every((w) => {
+    const p = program(w);
+    return !p || runsTests(w) || (/^(sed|find)$/i.test(p.cmd) || READS.test(p.cmd)) && !writes(w);
+  });
+  return { names: reads ? [] : filesNamedIn(text), ...(settles ? { settles } : {}) };
+}
+/** A command that was refused never says that it ended. */
+const SHELL_NOTE_MS = 10 * 60 * 1000;
+/** Is a file that changed while this command ran another session's? One the command itself names is not, nor one a helper of this session wrote. */
+function othersFile(input, b) {
+  const others = neighbours(input, b.root).filter((o) => o.session !== String(input.session_id));
+  if (!others.length) return () => false;
+  const own = filesNamedIn(input.tool_input && input.tool_input.command);
+  for (const o of others) o.meanwhile = Object.values(o.shells).filter((s) => (s.end ? s.end >= b.at : Date.now() - s.at < SHELL_NOTE_MS));
+  return (f) =>
+    !namesFile(own, f) &&
+    others.some((o) => (o.files[f] && (o.files[f].at >= b.at || o.meanwhile.some((s) => s.settles))) || o.meanwhile.some((s) => namesFile(s.names, f)));
+}
+/** Said once about every other session that works here. */
+function folderHint(input, root) {
+  const others = neighbours(input, root).filter((o) => o.session !== String(input.session_id) && Date.now() - o.at < NEIGHBOUR_MS).map((o) => o.session);
+  let fresh = [];
+  noteInFolder(input, root, (note) => {
+    fresh = [...new Set(others)].filter((s) => !note.told.includes(s));
+    note.told = [...note.told, ...fresh].slice(-20);
+  });
+  if (!fresh.length) return null;
+  const who = fresh.slice(0, 3).join(", ");
+  return { context: say(
+    "[Trunkmates] Başka bir oturum da (" + who + ") aynı klasörde çalışıyor: dosyaları seninkilerin yanında durur, ikiniz de aynı dala commit atarsınız. Yalnız kendi dosyalarını adıyla ekle ('git add -A' ve 'commit -a' değil); onunkileri commit'leme, geri alma, stash'leme. İnişte onun yarım dosyaları engel olursa kendi commit'ini ayrı bir çalışma kopyasından indir: git worktree add --detach <klasör> HEAD.",
+    "[Trunkmates] Another session (" + who + ") works in this same folder: its files lie beside yours, and both of you commit to the same branch. Stage only your own files, by name (not 'git add -A' or 'commit -a'); do not commit, revert or stash the other's. If its unfinished files are in the way of a landing, land your commit from a work tree of its own: git worktree add --detach <folder> HEAD."
+  ) };
+}
+
+/** What a command did in one checkout: files it edited, and files it put back. any: something changed, whoever did it. */
+function commandEffects(b, defaultBranch, input) {
+  const none = { any: false, changed: [], edited: [], restored: [], committed: [] };
   const after = dirtySnapshot(b.root);
   if (!after) return none;
   const merging = midMerge(b.gitDir);
   if (merging && !b.merging) return none;
-  const changed = changedSince(b.files || {}, after);
+  const theirs = othersFile(input, b);
+  const all = changedSince(b.files || {}, after);
+  const changed = all.filter((f) => !theirs(f));
   const edited = changed.filter((f) => f in after);
   let restored = changed.filter((f) => !(f in after));
   const committed = [];
@@ -416,14 +504,14 @@ function commandEffects(b, defaultBranch) {
     // it landed as well is not open work any more.
     const onMain = git(["rev-parse", "--verify", "-q", "origin/" + defaultBranch], b.root);
     const raw = git(["-c", "core.quotepath=off", "log", "--no-merges", "--since=" + Math.floor(b.at / 1000), "--format=", "--name-only", "-z", b.head + ".." + head, ...(onMain ? ["^" + onMain] : [])], b.root);
-    for (const f of new Set(raw.split(/[\0\n]+/).filter(Boolean))) if (!(f in (b.files || {})) && !edited.includes(f)) committed.push(f);
+    for (const f of new Set(raw.split(/[\0\n]+/).filter(Boolean))) if (!(f in (b.files || {})) && !edited.includes(f) && !theirs(f)) committed.push(f);
     edited.push(...committed);
   } else if (restored.length) {
     // An earlier commit of this branch may still hold work on the file.
     const open = new Set(git(["-c", "core.quotepath=off", "diff", "--name-only", "-z", "origin/" + defaultBranch + "...HEAD"], b.root).split("\0"));
     restored = restored.filter((f) => !open.has(f));
   }
-  return { changed: [...new Set([...changed, ...edited])], edited, restored, committed };
+  return { any: all.length + committed.length > 0, changed: [...new Set([...changed, ...edited])], edited, restored, committed };
 }
 
 // --- Bash edit detection (#36) -------------------------------------------------------------
@@ -449,6 +537,7 @@ function dirtySnapshot(repoRoot) {
     const status = entry.slice(0, 2);
     const rel = entry.slice(3);
     if (status[0] === "R" || status[0] === "C") i++; // the next NUL field is the source path
+    if (rel.endsWith("/")) continue; // a repository in here, such as a subagent's work tree: not a file of this one
     let sig = "missing";
     try {
       const st = fs.statSync(path.join(repoRoot, rel));
@@ -1607,7 +1696,7 @@ function noteRun(state, how, text, failed, changed) {
   state.runs = Object.fromEntries([[how.root, { red: before ? false : red, changed, at: Date.now() }], ...others]);
   return true;
 }
-/** After a step: a test run and how it ended, or code that changed. */
+/** After a step: a test run and how it ended, or code that changed (with its checkout, where that is known). */
 function noteForClaims(input, failed, changed, cwd) {
   if (!input.session_id || process.env.AGENT_BRAIN_CLAIM_CHECK === "0") return;
   try {
@@ -1624,8 +1713,8 @@ function noteForClaims(input, failed, changed, cwd) {
       if (noteRun(state, how, outputText(input.tool_response === undefined ? input.error : input.tool_response), failed, [])) return saveClaim(input.session_id, state);
     }
     let more = false;
-    for (const f of changed.filter((f) => CODE_FILE.test(f))) {
-      const root = rootOf(path.dirname(f));
+    for (const { file: f, root: known } of changed.filter((c) => CODE_FILE.test(c.file))) {
+      const root = known || rootOf(path.dirname(f));
       for (const run of [(state.runs || {})[root], ...Object.values(state.waiting || {}).filter((w) => w.how.root === root)]) {
         if (!run || run.changed.includes(f) || run.changed.length >= 200) continue;
         run.changed.push(f);
@@ -1721,6 +1810,7 @@ function dropOldState() {
   };
   drop(path.join(base, "claims"), /\.json$/);
   drop(path.join(base, "said"), /\.json$/);
+  drop(path.join(base, "folders"), /\.json$/);
   drop(path.join(base, "heard"), /\.json$/);
   drop(path.join(base, "test-change"), /\.json$/);
   drop(path.join(base, "background"), /\.json$/);
@@ -1757,7 +1847,11 @@ function snapshotBefore(input, cwd) {
     const roots = [];
     for (const c of [own, ...namedCheckouts(own, input.tool_input && input.tool_input.command, cwd)]) {
       const files = dirtySnapshot(c.root);
-      if (files) roots.push({ root: c.root, gitDir: c.gitDir, files, head: headOf(c.root), merging: midMerge(c.gitDir), at });
+      if (!files) continue;
+      roots.push({ root: c.root, gitDir: c.gitDir, files, head: headOf(c.root), merging: midMerge(c.gitDir), at });
+      noteInFolder(input, c.root, (note) => {
+        note.shells[String(input.tool_use_id || "")] = { at, ...shellNote(input.tool_input && input.tool_input.command) };
+      });
     }
     if (!roots.length) return;
     const file = snapshotFile(input);
@@ -1890,7 +1984,7 @@ async function main() {
     if (s && s.length > MAX_TOOL_RESPONSE_CHARS) s = s.slice(0, MAX_TOOL_RESPONSE_CHARS);
     body.tool_response = s;
   }
-  let edited = EVENT === "post-tool" && !shellTool && editedFile && body.repo_root && isInside(path.resolve(cwd, editedFile), body.repo_root) ? [path.resolve(cwd, editedFile)] : [];
+  let edited = EVENT === "post-tool" && !shellTool && editedFile && body.repo_root && isInside(path.resolve(cwd, editedFile), body.repo_root) ? [{ file: path.resolve(cwd, editedFile) }] : [];
   if (ACTION === "post-tool" && shellTool) {
     const file = snapshotFile(input);
     try {
@@ -1898,12 +1992,18 @@ async function main() {
       fs.rmSync(file, { force: true });
       if (!body.repo_root) body.repo_root = before.roots[0].root;
       for (const b of before.roots) {
-        const did = commandEffects(b, cfg.defaultBranch);
+        const did = commandEffects(b, cfg.defaultBranch, input);
+        noteInFolder(input, b.root, (note) => {
+          const shell = note.shells[String(input.tool_use_id || "")];
+          if (shell && !inBackground(input)) shell.end = Date.now();
+          for (const f of did.edited) note.files[f] = { at: Date.now() };
+        });
         // Named as if they were in this step's own checkout: the brain knows paths inside the repository.
         const here = (f) => path.join(body.repo_root, f);
+        // The backup is one of the folder: also what another session wrote in it is due.
+        if (did.any) noteWork(cfg, input.session_id, b.root);
         if (!did.changed.length) continue;
-        noteWork(cfg, input.session_id, b.root);
-        edited = [...edited, ...did.edited.map((f) => path.join(b.root, f))];
+        edited = [...edited, ...did.edited.map((f) => ({ file: path.join(b.root, f), root: path.resolve(b.root) }))];
         body.changed_files = [...(body.changed_files || []), ...did.changed.map(here)];
         // Heard of after its commit, a file would look changed once more since then.
         const before = (f) => (did.committed.includes(f) ? { ago_ms: Date.now() - b.at } : {});
@@ -1913,6 +2013,14 @@ async function main() {
     } catch {}
   }
   if (EVENT === "post-tool" && editedFile) noteWork(cfg, input.session_id, body.repo_root);
+  if (body.repo_root && ["session-start", "pre-edit", "post-tool"].includes(EVENT)) {
+    if (editedFile && !shellTool) {
+      noteInFolder(input, body.repo_root, (note) => {
+        note.files[path.relative(body.repo_root, path.resolve(cwd, editedFile)).split(path.sep).join("/")] = { at: Date.now() };
+      });
+    }
+    addNote(folderHint(input, body.repo_root));
+  }
   if (ACTION === "post-tool") noteForClaims(input, EVENT === "post-tool-failure", edited, cwd);
   else if (EVENT === "stop") checkClaim(input);
   else if (EVENT === "session-end") {
@@ -1921,7 +2029,12 @@ async function main() {
   }
   // Before the brain is asked: a brain that does not answer now may answer the backup in a moment.
   if (EVENT === "session-start") finishOthers(cfg, input.session_id);
-  if (EVENT === "session-end" && input.session_id) fs.rmSync(saidFile(input.session_id), { force: true });
+  if (EVENT === "session-end" && input.session_id) {
+    try {
+      fs.rmSync(saidFile(input.session_id), { force: true });
+    } catch {}
+    leaveFolders(input.session_id);
+  }
   if (["stop", "stop-failure", "session-end"].includes(EVENT)) backupWork(cfg, input.session_id, false);
   else if (ACTION === "post-tool") backupWork(cfg, input.session_id, true);
   if (EVENT === "post-tool-failure" && !body.changed_files && !deployed) {
@@ -1980,6 +2093,9 @@ async function main() {
   if (!res.ok) return warn("HTTP " + res.status + (res.status === 429 ? say(
     ", Cloudflare istek sınırı doldu; günlük sınır 00:00 UTC'de sıfırlanır",
     ", the Cloudflare request limit is used up; the daily limit resets at 00:00 UTC"
+  ) : res.status === 401 ? say(
+    ": beyin bu BRAIN_API_KEY'i kabul etmiyor; doğrusunu kullanıcı 'trunkmates setup' ile, bulutta ortam ayarlarından verir",
+    ": the brain does not accept this BRAIN_API_KEY; the user gives the right one with 'trunkmates setup', in the cloud in the settings of the environment"
   ) : ""), body);
   let json = null;
   try {

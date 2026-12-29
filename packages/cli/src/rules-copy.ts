@@ -169,8 +169,11 @@ function lookFor<F extends Pick<Fact, "forms" | "loose">>(files: Iterable<string
 export function compareRules(cwd: string, c: RulesCheck): RulesDiff | null {
   const dir = path.join(cwd, LOCAL_STATE_DIR);
   // Ours are never in git: one that is came with the repository.
-  const tracked = new Set(splitNul(tryRunGit(["ls-files", "-z", "--", LOCAL_STATE_DIR], cwd) ?? "").map((f) => f.split("/")[1]));
-  const newest = (fs.existsSync(dir) ? fs.readdirSync(dir) : []).filter((n) => /^rules-\d/.test(n) && !tracked.has(n) && isFile(path.join(dir, n, "copy.json"))).sort().at(-1);
+  // On Windows and macOS another spelling is the same folder.
+  const inGit = tryRunGit(["ls-files", "-z", "--", `:(icase)${LOCAL_STATE_DIR}`], cwd);
+  if (inGit === null && tryRunGit(["rev-parse", "--git-dir"], cwd) !== null) return null;
+  const tracked = new Set(splitNul(inGit ?? "").map((f) => f.split("/")[1]?.toLowerCase()));
+  const newest = (fs.existsSync(dir) ? fs.readdirSync(dir) : []).filter((n) => /^rules-\d/.test(n) && !tracked.has(n.toLowerCase()) && isFile(path.join(dir, n, "copy.json"))).sort().at(-1);
   if (!newest) return null;
   const folder = `${LOCAL_STATE_DIR}/${newest}`;
   const saved = readCopy(cwd, folder);

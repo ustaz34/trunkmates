@@ -28,6 +28,8 @@ import {
 export const OWNER_GONE_MS = 24 * 60 * 60 * 1000;
 /** An open contract nobody has touched for this long is no news to a new session; get_contracts lists it. */
 const CONTRACT_NEWS_DAYS = 30;
+/** What happened longer ago is no news for a session that starts now. */
+const NEWS_DAYS = 7;
 
 export class BrainSessions extends BrainBase {
   /** A task is "known" when a task row exists or a session is registered on it. */
@@ -133,8 +135,13 @@ export class BrainSessions extends BrainBase {
 
     let recentEvents = this.ctx.storage.sql
       .exec<BrainEvent & { one: number }>(
+        // Apart from each other: a day of landings must not push out the change somebody has to hear of.
         `SELECT e.*, EXISTS(SELECT 1 FROM sessions WHERE session_id = e.target_scope) OR EXISTS(SELECT 1 FROM tasks WHERE task_id = e.target_scope) AS one
-         FROM events e WHERE ${NOT_A_COPY} ORDER BY e.created_at DESC LIMIT 25`
+         FROM events e WHERE e.rowid IN (SELECT rowid FROM events WHERE event_type = 'LANDED' AND created_at > ? ORDER BY created_at DESC LIMIT 10)
+           OR e.rowid IN (SELECT rowid FROM events WHERE event_type <> 'LANDED' AND created_at > ? AND ${NOT_A_COPY} ORDER BY created_at DESC LIMIT 15)
+         ORDER BY e.created_at DESC`,
+        now - NEWS_DAYS * DAY_MS,
+        now - NEWS_DAYS * DAY_MS
       )
       .toArray()
       .map(({ one, ...e }) => (one ? { ...e, addressed: true as const } : e));
@@ -235,10 +242,11 @@ export class BrainSessions extends BrainBase {
         depends_on_json: string | null;
         updated_at: number;
         paused_reason: string | null;
+        auto_session: number;
         owner_status: string | null;
         owner_seen: number | null;
       }>(
-        `SELECT t.task_id, t.title, t.status, t.owner_session_id, t.depends_on_json, t.updated_at, t.paused_reason,
+        `SELECT t.task_id, t.title, t.status, t.owner_session_id, t.depends_on_json, t.updated_at, t.paused_reason, t.auto_session,
                 s.status AS owner_status, s.last_heartbeat AS owner_seen
          FROM (SELECT * FROM tasks WHERE status NOT IN ('landed', 'ready_to_land') ORDER BY auto_session ASC, updated_at DESC LIMIT 500) t
          LEFT JOIN sessions s ON s.session_id = t.owner_session_id
@@ -249,12 +257,18 @@ export class BrainSessions extends BrainBase {
     const has = (query: string, id: string) => this.ctx.storage.sql.exec(query, id).toArray().length > 0;
     const landed = (id: string) => has("SELECT 1 FROM tasks WHERE task_id = ? AND status = 'landed'", id);
     const editing = (id: string) => has("SELECT 1 FROM session_files WHERE session_id = ? LIMIT 1", id);
-    const landedOnce = new Set(
-      this.ctx.storage.sql
-        .exec<{ id: string }>("SELECT DISTINCT task_id AS id FROM landing_queue WHERE status = 'landed' AND task_id IS NOT NULL")
-        .toArray()
-        .map((r) => r.id)
-    );
+    const landedBy = (column: "task_id" | "session_id") =>
+      new Set(
+        this.ctx.storage.sql
+          .exec<{ id: string }>(`SELECT DISTINCT ${column} AS id FROM landing_queue WHERE status = 'landed' AND ${column} IS NOT NULL`)
+          .toArray()
+          .map((r) => r.id)
+      );
+    const landedTasks = landedBy("task_id");
+    // The task of a session is opened when its first turn ends: a landing before that knows only the session.
+    const landedSessions = landedBy("session_id");
+    const landedOnce = (r: { task_id: string; auto_session: number; owner_session_id: string | null }) =>
+      landedTasks.has(r.task_id) || (r.auto_session === 1 && r.owner_session_id !== null && landedSessions.has(r.owner_session_id));
     const now = Date.now();
     const out: OpenTaskSummary[] = [];
     for (const r of rows) {
@@ -273,7 +287,7 @@ export class BrainSessions extends BrainBase {
       const ended = r.status === "in_progress" ? !held : r.paused_reason === "session_end";
       out.push({
         ...(held ? { owner_silent_sec: Math.round((now - r.owner_seen!) / 1000) } : {}),
-        ...(ended && landedOnce.has(r.task_id) && !(r.owner_session_id && editing(r.owner_session_id)) ? { looks_done: true } : {}),
+        ...(ended && landedOnce(r) && !(r.owner_session_id && editing(r.owner_session_id)) ? { looks_done: true } : {}),
         task_id: r.task_id,
         title: r.title,
         status: r.status,

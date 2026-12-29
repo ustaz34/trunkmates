@@ -31,6 +31,7 @@ describe(".agent-brain-local/ gitignore (#9)", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ab-gi-unit-"));
     try {
       const first = ensureLocalStateGitignored(dir);
+      assert.match(fs.readFileSync(path.join(dir, ".gitignore"), "utf8"), /^\.claude\/worktrees\/$/m);
       assert.equal(first.changed, true);
       const once = fs.readFileSync(path.join(dir, ".gitignore"), "utf8");
       assert.ok(once.includes(".agent-brain-local/\n"));
@@ -44,8 +45,11 @@ describe(".agent-brain-local/ gitignore (#9)", () => {
       assert.ok(crlf.endsWith(".agent-brain-local/\r\n"));
       assert.ok(!/[^\r]\n/.test(crlf));
 
+      fs.writeFileSync(path.join(dir, ".gitignore"), ".agent-brain-local/\n");
+      assert.deepEqual(ensureLocalStateGitignored(dir).added, [".claude/worktrees/"]);
+
       for (const variant of ["/.agent-brain-local/", ".agent-brain-local", ".agent-brain-local/**"]) {
-        fs.writeFileSync(path.join(dir, ".gitignore"), `${variant}\n`);
+        fs.writeFileSync(path.join(dir, ".gitignore"), `.claude/\n${variant}\n`);
         assert.equal(ensureLocalStateGitignored(dir).changed, false, variant);
       }
     } finally {

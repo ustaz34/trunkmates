@@ -15,8 +15,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { type AgentBrainConfig, classifyChangedFiles, plural, say } from "@agent-brain/shared";
-import { runGit, runShellCommand, tryRunGit, type ShellCommandResult } from "./git.js";
+import { runGit, runShellCommand, stopReason, tryRunGit, type ShellCommandResult } from "./git.js";
 import { type FailureKind, type JunitResult, parseJunitFailures } from "./junit.js";
+import { notInstalled } from "./detect.js";
 import { type SharedRecords, type TestPlan, canTrace, notRun, planTests, repoFileOf, saveRecords, scopeKey, scopeTestRun, sharedKey, unpackRecords } from "./affected.js";
 import { type WorkerLimits, computeWorkers, fillWorkers, onInterrupt, pidAlive, usesWorkers } from "./resources.js";
 
@@ -137,7 +138,14 @@ export async function runLaneCommand(
     echo: opts.echo,
     timeoutMs: opts.timeoutMs,
     env: opts.env,
-    onOutput: (c) => scanner.push(c)
+    onOutput: (c) => scanner.push(c),
+    endsByItself: true,
+    // Whoever waits for a landing sees that it goes on, and what to do if it does not.
+    onQuiet: (ms) =>
+      console.log(say(
+        `[trunkmates] Test ${Math.round(ms / 60_000)} dakikadır bir şey yazmadı, hâlâ koşuyor${opts.timeoutMs ? ` (en çok ${opts.timeoutMs / 60_000} dk)` : ""}: ${command}`,
+        `[trunkmates] The test has printed nothing for ${plural(Math.round(ms / 60_000), "minute")} and is still running${opts.timeoutMs ? ` (for ${opts.timeoutMs / 60_000} min at most)` : ""}: ${command}`
+      ))
   });
   return { result, crashes: scanner.end() };
 }
@@ -999,15 +1007,18 @@ export async function runReportedLane(opts: ReportedLaneOptions): Promise<LaneVe
     const scope = partial && canTrace() ? scopeTestRun(cwd, only, true) : undefined;
     try {
       const { result: res, crashes } = await runLaneCommand(filled, cwd, { timeoutMs: opts.timeoutMs, env: scope?.env });
-      if (!res.ok && (res.signal || res.timedOut)) {
+      if (!res.ok && (res.signal || res.timedOut || res.watching)) {
         return {
           ok: false,
           message: say(
-            `Şerit testi başarısız oldu (exit=${res.exitCode}${res.signal ? `, sinyal=${res.signal}` : ""}${res.timedOut ? `, süre sınırı ${(opts.timeoutMs ?? 0) / 60_000} dk aşıldı` : ""}): ${filled}`,
-            `The lane test failed (exit=${res.exitCode}${res.signal ? `, signal=${res.signal}` : ""}${res.timedOut ? `, over the time limit of ${(opts.timeoutMs ?? 0) / 60_000} min` : ""}): ${filled}`
+            `Şerit testi başarısız oldu (${[`exit=${res.exitCode}`, stopReason(res, opts.timeoutMs)].filter(Boolean).join(", ")}): ${filled}`,
+            `The lane test failed (${[`exit=${res.exitCode}`, stopReason(res, opts.timeoutMs)].filter(Boolean).join(", ")}): ${filled}`
           )
         };
       }
+      // Without a report nothing ran that could be compared with the base commit.
+      const absent = res.ok || reportFiles(cwd, report.path).length > 0 ? null : notInstalled(cwd, res.exitCode);
+      if (absent) return { ok: false, message: say(`Şerit testi başarısız oldu (exit=${res.exitCode}): ${filled}\n${absent}`, `The lane test failed (exit=${res.exitCode}): ${filled}\n${absent}`) };
       if (res.ok && plan.kind === "some") {
         const missing = notRun(cwd, report, plan.tests);
         if (missing.length > 0) {

@@ -248,6 +248,9 @@ describe("land istemcisi (#8 #20 #21 #24)", () => {
       );
       assert.ok(err instanceof RebaseConflictError, String(err));
       assert.deepEqual((err as RebaseConflictError).conflictedFiles, ["shared.txt"]);
+      // The rebase is undone: git's advice to go on with it would lead nowhere.
+      assert.doesNotMatch(String(err), /^hint:|^Rebasing/m);
+      assert.match(String(err), /git rebase origin\/main[^]*git rebase --continue[^]*trunkmates land/);
       assert.equal(git(work, "rev-parse", "HEAD"), headBefore);
       assert.equal(git(work, "rev-parse", "--abbrev-ref", "HEAD"), "wip/task-42");
       assert.equal(fs.existsSync(path.join(work, ".git", "rebase-merge")), false);
@@ -268,7 +271,7 @@ describe("land istemcisi (#8 #20 #21 #24)", () => {
         if (c.path === "landing/abort") return { body: { ok: true } };
         return undefined;
       });
-      await assert.rejects(attemptLanding({ ...base, baseSha: git(work, "merge-base", "origin/main", "HEAD"), api: client(), cwd: work }), /Push yapıldı/);
+      await assert.rejects(attemptLanding({ ...base, baseSha: git(work, "merge-base", "origin/main", "HEAD"), api: client(), cwd: work }), /İşiniz ana dalda: push yapıldı[^]*[^.]\. Yeniden push gerekmez/);
       assert.equal(calls.some((c) => c.path === "landing/abort"), false);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
@@ -420,7 +423,7 @@ describe("main testten sonra ilerlerse ve kayıt yarım kalırsa", () => {
     try {
       const baseSha = git(work, "rev-parse", "origin/main");
       brain(() => baseSha, () => ({ status: 409, body: { ok: false, code: "already_landed", error: "zaten indi" } }));
-      await assert.rejects(attemptLanding({ ...base, baseSha, api: client(), cwd: work }), /Push yapıldı.*zaten indi/);
+      await assert.rejects(attemptLanding({ ...base, baseSha, api: client(), cwd: work }), /push yapıldı.*zaten indi/);
       // Nothing more can be recorded; the note must not stop every later landing.
       await flushPushedLandings(client(), work, "main", () => {});
       assert.equal(fs.existsSync(path.join(work, ".git", "agent-brain-pushed.json")), false);

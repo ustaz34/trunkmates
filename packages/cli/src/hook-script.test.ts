@@ -159,6 +159,13 @@ describe("trunkmates hook script (command hooks)", () => {
     assert.match(out.hookSpecificOutput.additionalContext!, /ulaşılamadı/);
     assert.equal(out.hookSpecificOutput.permissionDecision, undefined);
     assert.match(out.systemMessage, /ulaşılamadı/);
+    // What to do with the work meanwhile is said too: an agent that knows only what is off goes looking for a way around it.
+    assert.match(out.hookSpecificOutput.additionalContext!, /commit[^]*'trunkmates land'[^]*elle push yapma/);
+    const refusing = http.createServer((_q, a) => a.writeHead(401, { "Content-Type": "application/json" }).end('{"error":"Unauthorized"}'));
+    await new Promise<void>((done) => refusing.listen(0, "127.0.0.1", done));
+    const refused = await runHook(setupRepo(`http://127.0.0.1:${(refusing.address() as AddressInfo).port}`), "session-start", { session_id: "s3" });
+    refusing.close();
+    assert.match(JSON.parse(refused.stdout).hookSpecificOutput.additionalContext, /401[^]*BRAIN_API_KEY[^]*trunkmates setup/);
     const next = { session_id: "s1", cwd: repo, tool_name: "Edit", tool_input: { file_path: "src/b.ts" } };
     assert.equal((await runHook(repo, "pre-edit", next)).stdout, "", "bir oturuma saatte bir");
     assert.match((await runHook(repo, "pre-edit", { ...next, session_id: "s2" })).stdout, /ulaşılamadı/);
@@ -198,7 +205,7 @@ describe("trunkmates hook script (command hooks)", () => {
       assert.equal(asked, 1);
       answers = true;
       timeouts(2, Date.now() - 61_000);
-      assert.equal((await edit()).stdout, "");
+      assert.doesNotMatch((await edit()).stdout, /zaman aşımı|sorulmuyor/);
       assert.equal(asked, 2);
       assert.equal(fs.existsSync(file), false);
     } finally {
@@ -245,12 +252,181 @@ describe("trunkmates hook script (command hooks)", () => {
         // the "command": revert a.ts (git checkout) and create b.ts
         execFileSync("git", ["checkout", "--", "src/a.ts"], { cwd: repo });
         fs.writeFileSync(path.join(repo, "src", "b.ts"), "export const b = 1;\n");
+        // … and make a work tree in here, as for a subagent: that is no changed file.
+        execFileSync("git", ["worktree", "add", "-q", "--detach", path.join(repo, ".claude", "worktrees", "helper")], { cwd: repo });
         await runHook(repo, "post-tool", { ...input, tool_input: { command: "x" }, tool_response: { stdout: "ok" } });
         assert.equal(captured.length, 1);
         const rel = (captured[0]!.body.changed_files as string[]).map((f) =>
           path.relative(fs.realpathSync.native(repo), f).split(path.sep).join("/")
         );
         assert.deepEqual(rel.sort(), ["src/a.ts", "src/b.ts"]);
+      }
+    );
+  });
+
+  it("two sessions in one folder: what one writes is not taken for the other's, and each hears of the other once", async () => {
+    await withServer(
+      () => ({ ok: true }),
+      async (url, captured) => {
+        const repo = setupRepo(url);
+        const git = (...a: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        const put = (f: string, text = "1\n") => fs.writeFileSync(path.join(repo, f), text);
+        git("add", ".");
+        git("commit", "-qm", "init");
+        git("update-ref", "refs/remotes/origin/main", "HEAD");
+        const hook = async (who: string, event: string, tool: string, id: string, tool_input: Record<string, unknown>) => {
+          captured.length = 0;
+          const r = await runHook(repo, event, { session_id: who, cwd: repo, tool_name: tool, tool_use_id: id, tool_input });
+          const b = captured[0]?.body ?? {};
+          const rel = ((b.changed_files as string[]) ?? []).map((f) => path.relative(String(b.repo_root), f).split(path.sep).join("/")).sort();
+          return { rel, said: r.stdout };
+        };
+        const shell = (who: string, id: string, command: string) => ({ start: () => hook(who, "pre-bash", "Bash", id, { command }), end: () => hook(who, "post-tool", "Bash", id, { command }) });
+        const start = (who: string) => runHook(repo, "session-start", { session_id: who, cwd: repo, source: "startup" });
+        const HERE = /aynı klasörde/;
+        assert.doesNotMatch((await start("a")).stdout, HERE);
+        assert.match((await start("b")).stdout, HERE);
+
+        // b edits with a tool while a's tests run; the tests write a file of their own.
+        const tests = shell("a", "t1", "npm test");
+        await tests.start();
+        const edit = { file_path: path.join(repo, "src", "coupon.ts") };
+        await hook("b", "pre-edit", "Write", "t2", edit);
+        put("src/coupon.ts");
+        await hook("b", "post-tool", "Write", "t2", edit);
+        put("coverage.txt");
+        const first = await tests.end();
+        assert.deepEqual(first.rel, ["coverage.txt"]);
+        assert.match(first.said, HERE);
+
+        // b writes and commits with commands of its own; what both name is both's.
+        const more = shell("a", "t3", "npm test && node build.js src/both.ts");
+        const own = shell("b", "t4", "cat > src/loyalty.ts <<EOF; echo 1 > ./src/both.ts; git commit -am x");
+        await more.start();
+        await own.start();
+        put("src/loyalty.ts");
+        put("src/both.ts");
+        git("add", "src/loyalty.ts");
+        git("commit", "-qm", "loyalty");
+        assert.deepEqual((await own.end()).rel, ["src/both.ts", "src/loyalty.ts"]);
+        const second = await more.end();
+        assert.deepEqual(second.rel, ["src/both.ts"]);
+        assert.doesNotMatch(second.said, HERE);
+
+        // What a changes itself, long after b did, is a's.
+        const notes = path.join(repo + "-home", ".agent-brain", "folders");
+        for (const n of fs.readdirSync(notes)) {
+          const text = fs.readFileSync(path.join(notes, n), "utf8");
+          fs.writeFileSync(path.join(notes, n), text.replace(/"(at|end)":(\d+)/g, (_, k: string, v: string) => `"${k}":${Number(v) - 60_000}`));
+        }
+        const format = shell("a", "t5", "npm run format");
+        await format.start();
+        put("src/coupon.ts", "22\n");
+        assert.deepEqual((await format.end()).rel, ["src/coupon.ts"]);
+
+        // One that ended is nobody's neighbour.
+        await runHook(repo, "session-end", { session_id: "b", cwd: repo });
+        assert.doesNotMatch((await start("c")).stdout, /\([^)]*\bb\b[^)]*\) aynı klasörde/);
+      }
+    );
+  });
+
+  it("two sessions in one folder: a session keeps what it did itself", async () => {
+    await withServer(
+      () => ({ ok: true }),
+      async (url, captured) => {
+        const repo = setupRepo(url);
+        const git = (...a: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        const put = (f: string, text: string) => fs.writeFileSync(path.join(repo, f), text);
+        for (const f of ["x", "y", "z"]) put(`src/${f}.ts`, "1\n");
+        git("add", ".");
+        git("commit", "-qm", "init");
+        git("update-ref", "refs/remotes/origin/main", "HEAD");
+        const hook = async (who: string, event: string, id: string, tool_name: string, tool_input: Record<string, unknown>) => {
+          const [session_id, agent_id] = who.split("~");
+          captured.length = 0;
+          await runHook(repo, event, { session_id, ...(agent_id ? { agent_id } : {}), cwd: repo, tool_name, tool_use_id: id, tool_input });
+          const b = captured[0]?.body ?? {};
+          return ((b.changed_files as string[]) ?? []).map((f) => path.relative(String(b.repo_root), f).split(path.sep).join("/")).sort();
+        };
+        const edit = async (who: string, f: string, text: string) => {
+          put(f, text);
+          await hook(who, "post-tool", `e-${text}`, "Edit", { file_path: path.join(repo, f) });
+        };
+        const shell = async (who: string, id: string, command: string, does: () => void) => {
+          await hook(who, "pre-bash", id, "Bash", { command });
+          does();
+          return hook(who, "post-tool", id, "Bash", { command });
+        };
+
+        // A helper of `a` and `a` itself wrote these a moment ago; nobody else runs anything now.
+        await edit("a~helper", "src/x.ts", "2\n");
+        assert.deepEqual(await shell("a", "t1", "npx prettier --write src/", () => put("src/x.ts", "33\n")), ["src/x.ts"]);
+        // Also while a command of the helper that names the file is still running.
+        await hook("a~helper", "pre-bash", "h1", "Bash", { command: "node build.js src/x.ts" });
+        assert.deepEqual(await shell("a", "t0", "node codemod.js", () => put("src/x.ts", "3333\n")), ["src/x.ts"]);
+        await hook("a~helper", "post-tool", "h1", "Bash", { command: "node build.js src/x.ts" });
+        assert.deepEqual(await shell("b", "t2", "node codemod.js && git commit -am x", () => (put("src/x.ts", "444\n"), git("commit", "-qam", "x"))), ["src/x.ts"]);
+
+        // `a` runs its tests meanwhile: they commit nothing. Reading a file is not writing it.
+        await edit("a", "src/y.ts", "2\n");
+        await hook("a", "pre-bash", "t3", "Bash", { command: "npm test" });
+        await hook("a", "pre-bash", "t4", "Bash", { command: "cat src/z.ts | head -5" });
+        assert.deepEqual(await shell("b", "t5", "node codemod.js && git commit -am y", () => (put("src/y.ts", "333\n"), put("src/z.ts", "333\n"), git("commit", "-qam", "y"))), ["src/y.ts", "src/z.ts"]);
+
+        // A command that was refused never says that it ended.
+        await hook("a", "pre-bash", "t6", "Bash", { command: "node build.js src/x.ts" });
+        const notes = path.join(repo + "-home", ".agent-brain", "folders");
+        for (const n of fs.readdirSync(notes)) {
+          const text = fs.readFileSync(path.join(notes, n), "utf8");
+          fs.writeFileSync(path.join(notes, n), text.replace(/"(at|end)":(\d+)/g, (_, k: string, v: string) => `"${k}":${Number(v) - 11 * 60_000}`));
+        }
+        assert.deepEqual(await shell("b", "t7", "npm run format", () => put("src/x.ts", "55555\n")), ["src/x.ts"]);
+
+        // Also what is taken for somebody else's is in this folder: the backup of it is due.
+        const work = path.join(repo + "-home", ".agent-brain", "work", createHash("sha256").update("c").digest("hex").slice(0, 24));
+        await hook("c", "pre-bash", "t8", "Bash", { command: "npm test" });
+        await edit("a", "src/y.ts", "666666\n");
+        assert.deepEqual(await hook("c", "post-tool", "t8", "Bash", { command: "npm test" }), []);
+        assert.ok(fs.readdirSync(work).some((n) => /^[0-9a-f]{16}\.json$/.test(n)));
+
+        // With a session its helpers go too.
+        await runHook(repo, "session-end", { session_id: "a", cwd: repo });
+        const left = fs.readdirSync(notes).map((n) => JSON.parse(fs.readFileSync(path.join(notes, n), "utf8")).session as string);
+        assert.deepEqual([...new Set(left)].sort(), ["b", "c"]);
+      }
+    );
+  });
+
+  it("a command that writes hundreds of files asks git no more often than one that writes a few", async () => {
+    await withServer(
+      () => ({ ok: true }),
+      async (url, captured) => {
+        const repo = setupRepo(url);
+        execFileSync("git", ["add", "."], { cwd: repo });
+        execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"], { cwd: repo });
+        const tests = { session_id: "s1", cwd: repo, tool_name: "Bash", tool_use_id: "t0", tool_input: { command: "npm test" }, tool_response: { stdout: "# pass 3\n# fail 0\n" } };
+        await runHook(repo, "pre-bash", tests);
+        await runHook(repo, "post-tool", tests);
+        const asked: number[] = [];
+        for (const n of [2, 240]) {
+          const trace = path.join(repo + "-home", `trace-${n}`);
+          const input = { session_id: "s1", cwd: repo, tool_name: "Bash", tool_use_id: `t${n}`, tool_input: { command: "npm run gen" }, tool_response: { stdout: "ok" } };
+          await runHook(repo, "pre-bash", input);
+          for (let i = 0; i < n; i++) {
+            fs.mkdirSync(path.join(repo, `gen-${n}`, `d${i % 12}`), { recursive: true });
+            fs.writeFileSync(path.join(repo, `gen-${n}`, `d${i % 12}`, `f${i}.ts`), "export {};\n");
+          }
+          captured.length = 0;
+          await runHook(repo, "post-tool", input, { GIT_TRACE: trace });
+          assert.equal((captured[0]!.body.changed_files as string[]).length, n);
+          asked.push((fs.readFileSync(trace, "utf8").match(/built-in: git/g) ?? []).length);
+        }
+        assert.equal(asked[1], asked[0]);
+        // They changed after the tests ran: the note about that run has them.
+        const claims = path.join(repo + "-home", ".agent-brain", "claims");
+        const { runs } = JSON.parse(fs.readFileSync(path.join(claims, fs.readdirSync(claims)[0]!), "utf8")) as { runs: Record<string, { changed: string[] }> };
+        assert.deepEqual(Object.values(runs).map((r) => r.changed.length), [200]);
       }
     );
   });
@@ -889,11 +1065,32 @@ describe("a brain that answers but failed", () => {
     );
   });
 
+  it("a home folder that cannot be written to costs the notes kept there, nothing else", async () => {
+    await withServer(
+      () => ({ ok: true }),
+      async (url, captured) => {
+        const repo = setupRepo(url);
+        const home = repo + "-closed";
+        fs.mkdirSync(home);
+        fs.writeFileSync(path.join(home, ".agent-brain"), ""); // no folder can be made here
+        const shell = { tool_name: "Bash", tool_use_id: "t1", tool_input: { command: "npm test" } };
+        const edit = { tool_name: "Edit", tool_use_id: "t2", tool_input: { file_path: path.join(repo, "src", "a.ts") } };
+        for (const [event, input] of [["session-start", { source: "startup" }], ["prompt", { prompt: "how is the price of an order rounded?" }], ["pre-edit", edit], ["post-tool", edit], ["pre-bash", shell], ["post-tool", { ...shell, tool_response: { stdout: "# pass 1\n# fail 0\n" } }], ["stop", { last_assistant_message: "done" }], ["session-end", {}]] as const) {
+          captured.length = 0;
+          const r = await runHook(repo, event, { session_id: "s1", cwd: repo, ...input }, { HOME: home, USERPROFILE: home });
+          assert.equal(r.status, 0, event);
+          assert.doesNotMatch(r.stdout + r.stderr, /ulaşılamadı|ENOTDIR|EEXIST/, event);
+          assert.equal(captured.length > 0, event !== "pre-bash", event);
+        }
+      }
+    );
+  });
+
   it("the version of the script changes with the script", () => {
     // The brain tells sessions with an older script to update. Changed the script? Raise
     // HOOK_SCRIPT_VERSION (shared/src/types.ts) and put the new hash here.
     const hash = createHash("sha256").update(AGENT_BRAIN_HOOK_SCRIPT.replace(/hook_version = \d+/, "")).digest("hex").slice(0, 16);
-    assert.deepEqual([HOOK_SCRIPT_VERSION, hash], [22, "0300aff17b5e9857"]);
+    assert.deepEqual([HOOK_SCRIPT_VERSION, hash], [23, "df4619ba79d45013"]);
   });
 });
 

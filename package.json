@@ -1,6 +1,6 @@
 {
   "name": "trunkmates",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "private": true,
   "description": "One shared memory and one trunk for many coding agents, on your own Cloudflare account",
   "license": "MIT",

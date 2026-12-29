@@ -192,23 +192,43 @@ export function localStateFile(cwd: string, rel: string): string {
  * Ensures `.agent-brain-local/` is listed in the repo's .gitignore (creates the file if missing).
  * Idempotent: recognises `.agent-brain-local`, `/.agent-brain-local/` etc. Keeps the file's EOL style.
  */
-export function ensureLocalStateGitignored(root: string): { path: string; changed: boolean } {
+export function ensureLocalStateGitignored(root: string): { path: string; changed: boolean; added: string[] } {
   const gitignorePath = path.join(root, ".gitignore");
   const existing = fs.existsSync(gitignorePath) ? fs.readFileSync(gitignorePath, "utf8") : "";
-  const already = existing
-    .split(/\r?\n/)
-    .map((l) => l.trim().replace(/^\//, "").replace(/\/\**$/, "").replace(/\/$/, ""))
-    .some((l) => l === LOCAL_STATE_DIR);
-  if (already) return { path: gitignorePath, changed: false };
+  const ignored = new Set(existing.split(/\r?\n/).map((l) => l.trim().replace(/^\//, "").replace(/\/\**$/, "").replace(/\/$/, "")));
+  const blocks = (
+    [
+      // `git add -A` would take the work trees of subagents in as submodules without an address.
+      [`${AGENT_TREES}/`, say("Claude Code'un alt ajanlara açtığı çalışma kopyaları", "work trees Claude Code makes for its subagents"), [".claude", AGENT_TREES]],
+      [`${LOCAL_STATE_DIR}/`, say("Trunkmates yerel durumu (önbellek, kimlik bilgileri) — commit'lenmez", "local state of Trunkmates (cache, credentials) — never committed"), [LOCAL_STATE_DIR]]
+    ] as const
+  ).filter(([, , names]) => !names.some((n) => ignored.has(n)));
+  if (blocks.length === 0) return { path: gitignorePath, changed: false, added: [] };
   const eol = existing.includes("\r\n") ? "\r\n" : "\n";
   const prefix = existing.length === 0 ? "" : existing.endsWith("\n") ? eol : eol + eol;
-  const block = say(
-    `# Trunkmates yerel durumu (önbellek, kimlik bilgileri) — commit'lenmez${eol}${LOCAL_STATE_DIR}/${eol}`,
-    `# local state of Trunkmates (cache, credentials) — never committed${eol}${LOCAL_STATE_DIR}/${eol}`
-  );
-  fs.writeFileSync(gitignorePath, existing + prefix + block, "utf8");
-  return { path: gitignorePath, changed: true };
+  fs.writeFileSync(gitignorePath, existing + prefix + blocks.map(([line, why]) => `# ${why}${eol}${line}${eol}`).join(eol), "utf8");
+  return { path: gitignorePath, changed: true, added: blocks.map(([line]) => line) };
 }
+
+const AGENT_TREES = ".claude/worktrees";
+
+/**
+ * A work tree of this same repository inside this one: Claude Code makes them for subagents. git lists it
+ * as one untracked entry, but it is another branch's work, not a change here. A submodule or another
+ * repository is not one.
+ */
+export function isOwnWorktree(root: string, rel: string): boolean {
+  const dir = path.join(root, rel);
+  try {
+    const to = /^gitdir: (.+)$/m.exec(fs.readFileSync(path.join(dir, ".git"), "utf8"))?.[1]?.trim();
+    const common = to && tryRunGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], root);
+    return Boolean(common) && fs.realpathSync.native(path.dirname(path.resolve(dir, to!))) === fs.realpathSync.native(path.join(common!, "worktrees"));
+  } catch {
+    return false; // no .git, or a folder: a repository of its own
+  }
+}
+/** Not ours to list, stage or carry: Trunkmates' own files and other work trees. An untracked repository is listed with a slash. */
+const notOurs = (root: string, p: string) => isLocalStatePath(p) || (p.endsWith("/") && isOwnWorktree(root, p));
 
 /** True when git ignores files inside `.agent-brain-local/` (git check-ignore exits 0 when ignored). */
 export function isLocalStateGitignored(root: string): boolean {
@@ -225,6 +245,7 @@ export function isLocalStateGitignored(root: string): boolean {
  * so local Trunkmates caches never make the tree "dirty" for land.
  */
 export function getDirtyPaths(cwd: string = process.cwd()): string[] {
+  const root = getRepoRoot(cwd); // what status prints is relative to it
   const entries = splitNul(runGitRaw(["status", "--porcelain=v1", "-z", "--untracked-files=all"], cwd));
   const paths: string[] = [];
   for (let i = 0; i < entries.length; i++) {
@@ -234,7 +255,7 @@ export function getDirtyPaths(cwd: string = process.cwd()): string[] {
     // rename/copy entries are followed by the original path as a separate NUL field
     if (status.includes("R") || status.includes("C")) i++;
   }
-  return paths.filter((p) => !isLocalStatePath(p));
+  return paths.filter((p) => !notOurs(root, p));
 }
 
 export function getRepoRoot(cwd: string = process.cwd()): string {
@@ -257,12 +278,21 @@ export function hasOriginRemote(cwd: string = process.cwd()): boolean {
 }
 
 /** The main branch is looked for on `origin`; under another name every branch looks like it changed nothing. */
+/** Without a remote there is no main branch to land on; "nothing changed" would be wrong. */
+export function noRemote(cwd: string = process.cwd()): string | null {
+  if (remotes(cwd).length > 0) return null;
+  return say(
+    "Bu deponun uzak adresi yok, iniş yapılacak yer de yok. Commit'leriniz bu bilgisayarda duruyor. Kullanıcı bir depo açınca: git remote add origin <adres>, git push -u origin <ana dal>, sonra yeniden 'trunkmates land'.",
+    "This repository has no remote, so there is nowhere to land. Your commits are safe on this computer. Once the user has made a repository: git remote add origin <address>, git push -u origin <main branch>, then 'trunkmates land' again."
+  );
+}
+
 export function remoteProblem(cwd: string = process.cwd()): string | null {
   const names = remotes(cwd);
   if (names.length === 0 || names.includes("origin")) return null;
   return say(
     `Bu depoda 'origin' adlı uzak depo yok, yalnız ${names.map((n) => `'${n}'`).join(", ")} var; Trunkmates ana dalı origin'de arar. İnişlerin gideceği uzak depoyu yeniden adlandırın: git remote rename ${names.length === 1 ? names[0] : "<ad>"} origin`,
-    `This repository has no remote named 'origin', only ${names.map((n) => `'${n}'`).join(", ")}; Trunkmates looks for the main branch on origin. Rename the remote that landings should go to: git remote rename ${names.length === 1 ? names[0] : "<ad>"} origin`
+    `This repository has no remote named 'origin', only ${names.map((n) => `'${n}'`).join(", ")}; Trunkmates looks for the main branch on origin. Rename the remote that landings should go to: git remote rename ${names.length === 1 ? names[0] : "<name>"} origin`
   );
 }
 
@@ -330,7 +360,7 @@ export function getChangedFilesAgainstBase(
   const files = new Set<string>();
   const ref = hasOriginRemote(cwd) ? `origin/${defaultBranch}` : defaultBranch;
   const add = (buf: Buffer) => {
-    for (const p of splitNul(buf)) if (!isLocalStatePath(p)) files.add(p);
+    for (const p of splitNul(buf)) if (!notOurs(cwd, p)) files.add(p);
   };
 
   // -z: paths verbatim (Turkish names are not octal-quoted)
@@ -450,9 +480,11 @@ export function captureHandoffPatch(
     }
     runGitRaw(["add", "-A", "--", "."], root, { env });
 
-    const changed = splitNul(
+    const listed = splitNul(
       runGitRaw([...cfg, "diff", "--cached", "--no-renames", "--name-only", "-z", baseSha], root, { env })
     );
+    const otherTrees = listed.filter((p) => isOwnWorktree(root, p));
+    const changed = listed.filter((p) => !otherTrees.includes(p));
 
     const skipped: SkippedPatchFile[] = [];
     const nonUtf8Text: string[] = [];
@@ -494,11 +526,11 @@ export function captureHandoffPatch(
       }
     }
 
-    if (skipped.length > 0) {
+    if (skipped.length + otherTrees.length > 0) {
       // Put skipped paths back to their base state in the temporary index so the diff omits them.
       runGitRaw(["reset", "-q", baseSha, "--pathspec-from-file=-", "--pathspec-file-nul"], root, {
         env,
-        input: skipped.map((s) => s.path).join("\0") + "\0"
+        input: [...skipped.map((s) => s.path), ...otherTrees].join("\0") + "\0"
       });
     }
 
@@ -714,7 +746,7 @@ export function stageWorkingChanges(startDir: string = process.cwd()): string[] 
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_LITERAL_PATHSPECS: "1" };
   runGitRaw(["add", "-u"], cwd, { env }); // no pathspec = whole tree (git >= 2.0)
   const untracked = splitNul(runGitRaw(["ls-files", "-z", "--others", "--exclude-standard"], cwd)).filter(
-    (p) => !isLocalStatePath(p)
+    (p) => !notOurs(cwd, p)
   );
   if (untracked.length > 0) {
     runGitRaw(["add", "--pathspec-from-file=-", "--pathspec-file-nul"], cwd, {
@@ -789,11 +821,15 @@ export function commitAndPushWipBranch(
 
 export class RebaseConflictError extends Error {
   constructor(public readonly upstream: string, public readonly conflictedFiles: string[], detail: string) {
+    const files = conflictedFiles.join(", ");
+    // git's own advice is for a rebase that is still open.
+    const said = detail.split(/[\r\n]+/).filter((l) => l.trim() && !/^(hint:|Rebasing \(|Could not apply )/.test(l)).join("\n");
     super(
       say(
-        `'${upstream}' üzerine rebase çakıştı; rebase geri alındı (git rebase --abort), dal eski hâlinde. ` +
-        `Çakışan dosyalar: ${conflictedFiles.join(", ") || "(git bildirmedi)"}\n${detail.trim()}`,
-        `The rebase on '${upstream}' hit a conflict and was undone (git rebase --abort); the branch is as it was. Conflicting files: ${conflictedFiles.join(", ") || "(git did not say)"}\n${detail.trim()}`
+        `'${upstream}' üzerine rebase çakıştı; rebase geri alındı (git rebase --abort), dal eski hâlinde. Çakışan dosyalar: ${files || "(git bildirmedi)"}\n${said}\n` +
+        `Sıradaki adım: git rebase ${upstream}, dosyalarda iki işi de koruyarak çakışmayı çöz, git add ve git rebase --continue, sonra yeniden 'trunkmates land'. Öbür işin ne olduğunu git log ${upstream} -- <dosya> gösterir.`,
+        `The rebase on '${upstream}' hit a conflict and was undone (git rebase --abort); the branch is as it was. Conflicting files: ${files || "(git did not say)"}\n${said}\n` +
+        `Next: git rebase ${upstream}, resolve the conflict in these files so that both changes stay, git add and git rebase --continue, then 'trunkmates land' again. What the other change is: git log ${upstream} -- <file>.`
       )
     );
     this.name = "RebaseConflictError";
@@ -818,9 +854,14 @@ export function uncommittedMessage(dirty: string[], cwd: string = process.cwd())
       `A submodule is behind the commit this branch records: ${behind.join(", ")}. Do not commit it, that would undo somebody else's update. First: git submodule update --init ${behind.join(" ")}`
     );
   }
+  const aside = path.join(path.dirname(root), `${path.basename(root)}-land`).split(path.sep).join("/");
+  const command = `git worktree add --detach "${aside}" HEAD`;
+  const list = `${dirty.slice(0, 10).join(", ")}${dirty.length > 10 ? ", …" : ""}`;
   return say(
-    `Çalışma dizininde commit edilmemiş değişiklikler var (${dirty.slice(0, 10).join(", ")}${dirty.length > 10 ? ", …" : ""}). İniş öncesi tüm değişiklikleri commit edin.`,
-    `The work tree has uncommitted changes (${dirty.slice(0, 10).join(", ")}${dirty.length > 10 ? ", …" : ""}). Commit everything before you land.`
+    `Çalışma dizininde commit edilmemiş değişiklikler var (${list}).\n  - Seninse: commit et ve yeniden çalıştır.\n` +
+    `  - Senin değilse (bu klasörde başka bir oturum ya da kullanıcı da çalışıyor olabilir): dokunma, commit'leme. Bu dalın commit'lerini ayrı bir kopyadan indir: ${command}, sonra orada 'trunkmates land' (testler paket istiyorsa önce orada kur). Dalda inmemesi gereken commit de varsa kopyayı HEAD yerine ana dalın ucundan (origin/…) aç ve kendininkileri 'git cherry-pick <commit>' ile al.`,
+    `The work tree has uncommitted changes (${list}).\n  - If they are yours: commit them and run this again.\n` +
+    `  - If they are not (another session, or the user, may be working in this folder): leave them alone, do not commit them. Land the commits of this branch from a copy beside it: ${command}, then 'trunkmates land' in there (install the packages there first if the tests need them). If the branch also has commits that should not land, open the copy from the main branch (origin/…) instead of HEAD and take your own with 'git cherry-pick <commit>'.`
   );
 }
 
@@ -874,7 +915,7 @@ export function refuseRemoved(defaultBranch: string, cwd: string = process.cwd()
  * `git rebase <upstream>`; whatever goes wrong, the branch is put back as it was. Throws RebaseConflictError
  * for a conflict, and what git said for everything else (a signature, a lock, a hook).
  */
-export async function rebaseOrAbort(upstream: string, cwd: string = process.cwd()): Promise<void> {
+export async function rebaseOrAbort(upstream: string, cwd: string = process.cwd(), name: string = upstream): Promise<void> {
   refuseHalfRebase(cwd);
   try {
     await runGitAsync(["rebase", upstream], cwd);
@@ -892,7 +933,7 @@ export async function rebaseOrAbort(upstream: string, cwd: string = process.cwd(
         `The rebase on '${upstream}' stopped halfway and could not be undone; do it yourself: git rebase --abort. Git:\n${detail}`
       ));
     }
-    if (conflicted.length > 0) throw new RebaseConflictError(upstream, conflicted, detail);
+    if (conflicted.length > 0) throw new RebaseConflictError(name, conflicted, detail);
     throw new Error(say(
       `'${upstream}' üzerine rebase yapılamadı; dal eski hâlinde. Git:\n${detail}`,
       `The rebase on '${upstream}' failed; the branch is as it was. Git:\n${detail}`
@@ -937,7 +978,7 @@ export async function fetchRebaseAndPushMain(
   if (!hooks.allowRemoved) refuseRemoved(defaultBranch, cwd);
   // Resolved once: another fetch in this clone may move origin/<default> while the hook runs.
   const ontoSha = runGit(["rev-parse", "--verify", `origin/${defaultBranch}^{commit}`], cwd);
-  await rebaseOrAbort(ontoSha, cwd);
+  await rebaseOrAbort(ontoSha, cwd, `origin/${defaultBranch}`);
   const landedSha = getHeadSha(cwd);
   if (hooks.beforePush) await hooks.beforePush(ontoSha, landedSha);
   // The hook may take minutes (it can run the tests): only the commit it looked at may go out.
@@ -953,9 +994,15 @@ export async function fetchRebaseAndPushMain(
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
     if (!/protected branch|GH006|GH013|repository rule|not allowed to push|pull request/i.test(why)) throw err;
+    const on = getCurrentBranch(cwd);
+    const branch = on === "HEAD" || on === defaultBranch ? `work/${landedSha.slice(0, 8)}` : on;
+    // Pushed before, and rebased since: only what this checkout itself once had there may be replaced.
+    const there = tryRunGit(["ls-remote", "origin", `refs/heads/${branch}`], cwd)?.split(/\s/)[0];
+    const replaces = there && tryRunGit(["merge-base", "--is-ancestor", there, landedSha], cwd) === null && (tryRunGit(["rev-list", "-g", "-n", "2000", "HEAD"], cwd) ?? "").split("\n").includes(there);
+    const steps = `  git push ${replaces ? `--force-with-lease=${branch}:${there} ` : ""}origin HEAD:refs/heads/${branch}\n  gh pr create --base ${defaultBranch} --head ${branch} --fill${there ? say("   (açık bir pull request varsa gerekmez)", "   (not needed when a pull request is open)") : ""}`;
     throw new Error(say(
-      `${why}\n'${defaultBranch}' dalı doğrudan push'a kapalı. 'trunkmates land' pull request açmaz: dal korumasında bu hesaba izin verin ya da bu depoda işi pull request ile indirin.`,
-      `${why}\nThe branch '${defaultBranch}' does not accept direct pushes. 'trunkmates land' does not open pull requests: allow this account in the branch protection, or land the work in this repository with a pull request.`
+      `${why}\n'${defaultBranch}' dalı doğrudan push'a kapalı; testler geçti, iş bu dalda duruyor. 'trunkmates land' pull request açmaz. Bu iş için:\n${steps}\nBu depoda hep doğrudan inilsin isteniyorsa kullanıcı dal korumasında bu hesaba izin verir.`,
+      `${why}\nThe branch '${defaultBranch}' does not accept direct pushes; the tests passed and the work is safe on this branch. 'trunkmates land' does not open pull requests. For this work:\n${steps}\nIf work should always land directly in this repository, the user allows this account in the branch protection.`
     ));
   }
   return { landedSha };
@@ -1044,6 +1091,30 @@ export interface ShellCommandResult {
   truncated: boolean;
   /** True when the command was killed because it ran longer than `timeoutMs`. */
   timedOut: boolean;
+  /** True when the command was stopped because it stayed to wait for changes. */
+  watching: boolean;
+}
+
+/** How a runner that waits for changes says so, as a line of its own (vitest, node, tsc; mocha, nodemon; jest). */
+const WATCHING = [
+  /^(?!(?:not )?ok \d|[✓✔√✗✘×✕#])(?:(?:PASS|FAIL|CANCELLED)\s+|.*[.\])]\s+)?(?:Waiting|Watching) for (?:file )?changes(?: before restarting)?\.{1,3}$/,
+  /^(?:ℹ )?\[(?:mocha|nodemon)\] .*\b(?:waiting|watching) for (?:file )?changes\b/,
+  /^Watch Usage(?:: Press w to show more\.)?$/,
+  /^› Press q to quit watch mode\.$/
+];
+/** Are these the last words of a runner that stays to wait for changes? The name of a test may quote them. */
+export function waitsForChanges(output: string): boolean {
+  const lines = output.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "").split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean);
+  return lines.slice(-6).some((l) => WATCHING.some((r) => r.test(l)));
+}
+/** Why a command failed, when its exit code does not say. */
+export function stopReason(res: ShellCommandResult, timeoutMs = 0): string {
+  if (res.watching) return say(
+    "bitmeyen, izleme kipinde bir komut: dosya değişmesini bekliyor. Bir kez koşup biten hâlini yazın ('vitest run', '--watch' olmadan 'jest', 'react-scripts test --watchAll=false'): .agent-brain.json → lanes[].testCommand",
+    "a command in watch mode, which does not end: it waits for files to change. Use the form that runs once ('vitest run', 'jest' without '--watch', 'react-scripts test --watchAll=false'): .agent-brain.json → lanes[].testCommand"
+  );
+  if (res.timedOut) return say(`süre sınırı ${timeoutMs / 60_000} dk aşıldı`, `over the time limit of ${timeoutMs / 60_000} min`);
+  return res.signal ? say(`sinyal=${res.signal}`, `signal=${res.signal}`) : "";
 }
 
 /** After the command itself exits, how long to wait for a leftover child that still holds its output. */
@@ -1086,6 +1157,12 @@ export function runShellCommand(
     timeoutMs?: number;
     /** Every output chunk, also what no longer fits in the kept tail. */
     onOutput?: (chunk: Buffer) => void;
+    /** A command that ends: one that says it waits for changes, and then is silent for `watchingMs`, is stopped. */
+    endsByItself?: boolean;
+    watchingMs?: number;
+    /** Called again and again while nothing is printed for `quietMs`, with how long it has been. */
+    onQuiet?: (ms: number) => void;
+    quietMs?: number;
   } = {}
 ): Promise<ShellCommandResult> {
   // The wrapper's name differs by system, and the configuration is shared: './gradlew' is no command in cmd.exe.
@@ -1127,6 +1204,7 @@ export function runShellCommand(
       if (pid) killTree(pid);
     });
     const receive = (out: NodeJS.WriteStream) => (chunk: Buffer) => {
+      heardAt = Date.now();
       if (echo) out.write(chunk);
       options.onOutput?.(chunk);
       keep(chunk);
@@ -1135,7 +1213,21 @@ export function runShellCommand(
     child.stderr.on("data", receive(process.stderr));
     let spawnError: Error | null = null;
     let timedOut = false;
+    let watching = false;
     let settled = false;
+    let heardAt = Date.now();
+    let toldAt = heardAt;
+    const { watchingMs = 30_000, quietMs = 300_000 } = options;
+    const ear = setInterval(() => {
+      const quiet = Date.now() - heardAt;
+      if (options.endsByItself && !watching && quiet >= watchingMs && waitsForChanges(Buffer.concat(chunks).subarray(-2000).toString("utf8"))) {
+        watching = true;
+        if (pid) killTree(pid);
+      } else if (options.onQuiet && Date.now() - Math.max(heardAt, toldAt) >= quietMs) {
+        toldAt = Date.now();
+        options.onQuiet(quiet);
+      }
+    }, Math.min(watchingMs, quietMs, 1000) / 2);
     let drain: NodeJS.Timeout | undefined;
     const limit = options.timeoutMs
       ? setTimeout(() => {
@@ -1148,6 +1240,7 @@ export function runShellCommand(
       settled = true;
       clearTimeout(limit);
       clearTimeout(drain);
+      clearInterval(ear);
       unregister();
       child.stdout.destroy();
       child.stderr.destroy();
@@ -1156,14 +1249,16 @@ export function runShellCommand(
         `\n[trunkmates] süre sınırı aşıldı (${options.timeoutMs} ms), komut durduruldu\n`,
         `\n[trunkmates] over the time limit (${options.timeoutMs} ms), the command was stopped\n`
       )));
-      const exitCode = timedOut ? 124 : (code ?? (signal ? 128 + (os.constants.signals[signal] ?? 0) : 1));
+      if (watching) keep(Buffer.from(`\n[trunkmates] ${say("izleme kipi: komut durduruldu", "watch mode: the command was stopped")}\n`));
+      const exitCode = timedOut || watching ? 124 : (code ?? (signal ? 128 + (os.constants.signals[signal] ?? 0) : 1));
       resolve({
-        ok: code === 0 && !spawnError && !timedOut,
+        ok: code === 0 && !spawnError && !timedOut && !watching,
         exitCode,
         signal: signal ?? null,
         output: Buffer.concat(chunks).toString("utf8"),
         truncated,
-        timedOut
+        timedOut,
+        watching
       });
     };
     child.on("error", (err) => {

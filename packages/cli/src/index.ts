@@ -31,8 +31,8 @@ import {
 import { exportProject, importProject } from "./backup.js";
 import { runClaudeChannelBridge } from "./channel.js";
 import { AgentBrainApiError, BrainClient } from "./client.js";
-import { DEFAULT_WAIT_MS, attemptLanding, deriveTaskIdFromBranch, flushPushedLandings, persistently } from "./land.js";
-import { checkLaneCommands, detectProjectLanes, lanesNobodyRuns, detectTypecheckCommand, findOnPath, inferProjectSlug } from "./detect.js";
+import { DEFAULT_WAIT_MS, alreadyLanded, attemptLanding, deriveTaskIdFromBranch, flushPushedLandings, persistently } from "./land.js";
+import { checkLaneCommands, detectProjectLanes, lanesNobodyRuns, detectTypecheckCommand, findOnPath, inferProjectSlug, notInstalled } from "./detect.js";
 import { ORTAK_BEYIN_DOMAIN_DIR, detectProjectFlows } from "./flows-detect.js";
 import {
   applySentChunk,
@@ -105,7 +105,9 @@ import {
   rebaseOrAbort,
   refuseHalfRebase,
   refuseRemoved,
+  noRemote,
   remoteProblem,
+  stopReason,
   uncommittedMessage,
   runGit,
   getDirtyPaths,
@@ -139,6 +141,7 @@ import {
   writeGlobalProfile
 } from "./profile.js";
 import { setLang, userLang } from "./lang.js";
+import { helpText } from "./help.js";
 import { KOMUT_BAYRAKLARI, bilinmeyenBayraklar, bilinmeyenBayrakMesaji, parseArgs, yardimIstendi } from "./flags.js";
 
 const DEFAULT_WORKER_URL = "https://agent-brain-worker.<your-subdomain>.workers.dev";
@@ -630,7 +633,7 @@ async function cmdInit(flags: Record<string, string | boolean>): Promise<void> {
 
   console.log(say("[trunkmates] Dosyalar oluşturuldu / güncellendi:", "[trunkmates] Files created or updated:"));
   console.log(
-    `  - ${gitignoreRes.path} (${gitignoreRes.changed ? say(".agent-brain-local/ eklendi", ".agent-brain-local/ was added") : say(".agent-brain-local/ zaten var", ".agent-brain-local/ was already there")})`
+    `  - ${gitignoreRes.path} (${gitignoreRes.changed ? say(`${gitignoreRes.added.join(", ")} eklendi`, `${gitignoreRes.added.join(", ")} added`) : say(".agent-brain-local/ zaten var", ".agent-brain-local/ was already there")})`
   );
   console.log(`  - ${agentBrainPath} (${config.lanes.map((l) => `${l.id}:${l.mode}`).join(", ")})`);
   console.log(`  - ${path.join(cwd, ".mcp.json")}`);
@@ -1319,13 +1322,28 @@ function leftBehind(cwd: string, defaultBranch: string): string | null {
   );
 }
 
+let workIsOnMain = false;
+/** A landing the brain did not answer: the agent has to know that nothing is lost, and what not to do instead. */
+function brainMissing(err: unknown): unknown {
+  if (workIsOnMain || !(err instanceof AgentBrainApiError) || !(err.status === null || err.status === 401 || err.status >= 500)) return err;
+  const { all, unrecorded } = alreadyLanded(process.cwd(), loadProjectConfig().defaultBranch);
+  if (all) return new Error(say(
+    `${err.message}\nBu dalın commit'leri zaten ana dalda; push bekleyen bir şey yok.${unrecorded ? " Yalnız inişin kaydı eksik: beyin yanıt verince yeniden 'trunkmates land' çalıştır, kaydı tamamlar." : ""}`,
+    `${err.message}\nThe commits of this branch are on the main branch already; nothing waits to be pushed.${unrecorded ? " Only the record of the landing is missing: run 'trunkmates land' again once the brain answers, it completes the record." : ""}`
+  ));
+  return new Error(say(
+    `${err.message}\nHiçbir şey push edilmedi; commit'lerin bu dalda duruyor. Beyin yanıt verince yeniden 'trunkmates land' çalıştır. Yerine elle push yapma: sırayı ve testleri atlar. İş bekleyemiyorsa buna kullanıcı karar verir.`,
+    `${err.message}\nNothing was pushed; your commits are safe on this branch. Run 'trunkmates land' again once the brain answers. Do not push by hand instead: that skips the queue and the tests. If the work cannot wait, that is for the user to decide.`
+  ));
+}
+
 async function cmdLand(flags: Record<string, string | boolean>): Promise<void> {
   const config = loadProjectConfig();
   const client = createClientFromEnv(config, flags);
   const cwd = process.cwd();
   const sessionId = defaultSessionId(flags);
   refuseHalfRebase(cwd);
-  const branchProblem = remoteProblem(cwd) ?? defaultBranchProblem(config.defaultBranch, cwd);
+  const branchProblem = noRemote(cwd) ?? remoteProblem(cwd) ?? defaultBranchProblem(config.defaultBranch, cwd);
   if (branchProblem) throw new Error(branchProblem);
   // #8: without --task, the task comes from the `wip/<task>` branch (trunkmates worktree/handoff).
   const taskId =
@@ -1340,15 +1358,11 @@ async function cmdLand(flags: Record<string, string | boolean>): Promise<void> {
     typeof flags["wait-seconds"] === "string" && Number(flags["wait-seconds"]) > 0
       ? Number(flags["wait-seconds"])
       : DEFAULT_WAIT_MS / 1000;
+  // Without one the brain takes the task of the session; it is said once the work has landed.
   if (taskId) {
     console.log(say(
       `[trunkmates] Görev: ${taskId}${typeof flags.task === "string" ? "" : " (daldan türetildi)"}`,
       `[trunkmates] Task: ${taskId}${typeof flags.task === "string" ? "" : " (from the branch name)"}`
-    ));
-  } else {
-    console.log(say(
-      "[trunkmates] Uyarı: görev kimliği yok (--task verilmedi, dal wip/<görev> değil); iniş göreve bağlanmayacak.",
-      "[trunkmates] Warning: no task id (--task was not given and the branch is not wip/<task>); the landing will not be tied to a task."
     ));
   }
 
@@ -1482,10 +1496,11 @@ async function cmdLand(flags: Record<string, string | boolean>): Promise<void> {
             console.log(say(`[trunkmates] Şerit testi çalıştırılıyor: ${filled}`, `[trunkmates] Running the lane test: ${filled}`));
             const { result: res } = await runLaneCommand(filled, cwd, { timeoutMs });
             if (!res.ok) {
+              const absent = notInstalled(cwd, res.exitCode);
               throw red(
                 say(
-                  `Şerit testi başarısız oldu (exit=${res.exitCode}${res.signal ? `, sinyal=${res.signal}` : ""}${res.timedOut ? `, süre sınırı ${timeoutMs / 60_000} dk aşıldı` : ""}): ${filled}`,
-                  `The lane test failed (exit=${res.exitCode}${res.signal ? `, signal=${res.signal}` : ""}${res.timedOut ? `, over the time limit of ${timeoutMs / 60_000} min` : ""}): ${filled}`
+                  `Şerit testi başarısız oldu (${[`exit=${res.exitCode}`, stopReason(res, timeoutMs)].filter(Boolean).join(", ")}): ${filled}${absent ? `\n${absent}` : ""}`,
+                  `The lane test failed (${[`exit=${res.exitCode}`, stopReason(res, timeoutMs)].filter(Boolean).join(", ")}): ${filled}${absent ? `\n${absent}` : ""}`
                 )
               );
             }
@@ -1557,11 +1572,12 @@ async function cmdLand(flags: Record<string, string | boolean>): Promise<void> {
         continue;
       }
       if (result.kind !== "landed") return;
+      workIsOnMain = true;
 
       console.log(
         say(
-          `[trunkmates] BAŞARILI! '${classification.primaryLane.id}' şeridi '${config.defaultBranch}' dalına indi (${result.landedSha.slice(0, 8)})${taskId ? `, görev=${taskId}` : ""}.`,
-          `[trunkmates] DONE! Lane '${classification.primaryLane.id}' landed on '${config.defaultBranch}' (${result.landedSha.slice(0, 8)})${taskId ? `, task=${taskId}` : ""}.`
+          `[trunkmates] BAŞARILI! '${classification.primaryLane.id}' şeridi '${config.defaultBranch}' dalına indi (${result.landedSha.slice(0, 8)})${result.taskId ? `, görev=${result.taskId}` : ""}.`,
+          `[trunkmates] DONE! Lane '${classification.primaryLane.id}' landed on '${config.defaultBranch}' (${result.landedSha.slice(0, 8)})${result.taskId ? `, task=${result.taskId}` : ""}.`
         )
       );
       // Before the map is updated: a deleted file still has its importers there.
@@ -2258,7 +2274,7 @@ async function cmdIndex(flags: Record<string, string | boolean>): Promise<void> 
     console.log(
       say(
         `[trunkmates] Beyne en çok yaklaşık ${rows.toLocaleString("tr-TR")} satır yazılacak. Cloudflare ücretsiz planında günlük sınır ${FREE_PLAN_ROWS_PER_DAY.toLocaleString("tr-TR")} satırdır; dolarsa komut durur, 00:00 UTC'den sonra 'trunkmates index' kaldığı yerden sürer. Workers Paid planında sorun olmaz.`,
-        `[trunkmates] At most about ${rows.toLocaleString("tr-TR")} rows will be written to the brain. Cloudflare's free plan allows ${FREE_PLAN_ROWS_PER_DAY.toLocaleString("tr-TR")} rows a day; if that runs out the command stops, and after 00:00 UTC 'trunkmates index' goes on where it stopped. On Workers Paid this is not a problem.`
+        `[trunkmates] At most about ${rows.toLocaleString("en-US")} rows will be written to the brain. Cloudflare's free plan allows ${FREE_PLAN_ROWS_PER_DAY.toLocaleString("en-US")} rows a day; if that runs out the command stops, and after 00:00 UTC 'trunkmates index' goes on where it stopped. On Workers Paid this is not a problem.`
       )
     );
   }
@@ -2743,6 +2759,20 @@ async function cmdDoctor(flags: Record<string, string | boolean>): Promise<void>
     ));
   }
 
+  // The hooks and 'land' keep their notes there; a folder made with sudo belongs to somebody else.
+  const own = path.dirname(getGlobalConfigPath());
+  try {
+    fs.mkdirSync(own, { recursive: true, mode: 0o700 });
+    const probe = path.join(own, `probe-${process.pid}`);
+    fs.writeFileSync(probe, "");
+    fs.rmSync(probe);
+  } catch (err) {
+    warn(say("Kendi klasörü", "Own folder"), say(
+      `${own} yazılamıyor (${(err as NodeJS.ErrnoException).code}): kod yedeği, boştaki oturumun uyandırılması ve aynı klasördeki oturumların ayırt edilmesi çalışmaz. Klasörün sahibi bu kullanıcı olmalı.`,
+      `${own} cannot be written to (${(err as NodeJS.ErrnoException).code}): the backup of the code, waking an idle session and telling the sessions of one folder apart do not work. The folder has to belong to this user.`
+    ));
+  }
+
   // 3. Project .agent-brain.json
   let projectConfig: AgentBrainConfig | null = null;
   try {
@@ -2801,16 +2831,16 @@ async function cmdDoctor(flags: Record<string, string | boolean>): Promise<void>
           `${mb.toFixed(1)} MB, ${status.code_files} dosya haritada${status.vectors_pending > 0 ? `, ${status.vectors_pending} dosya anlam aramasını bekliyor` : ""}`,
           `${mb.toFixed(1)} MB, ${plural(status.code_files, "file")} in the map${status.vectors_pending > 0 ? `, ${plural(status.vectors_pending, "file")} waiting for the meaning index` : ""}`
         );
-        if (mb > 800) warn("Beyin", say(
+        if (mb > 800) warn(say("Beyin", "Brain"), say(
           `${text}. Ücretsiz planda nesne başına sınır 1 GB, ücretlide 10 GB`,
           `${text}. The limit per object is 1 GB on the free plan and 10 GB on the paid one`
         ));
-        else pass("Beyin", text);
+        else pass(say("Beyin", "Brain"), text);
         const e = status.last_error;
-        if (e && Date.now() - e.at < 7 * 86_400_000) warn(say("Beyindeki son hata", "Last error in the brain"), `${new Date(e.at).toLocaleString("tr-TR")}, ${e.where}: ${e.message}`);
+        if (e && Date.now() - e.at < 7 * 86_400_000) warn(say("Beyindeki son hata", "Last error in the brain"), `${new Date(e.at).toLocaleString(say("tr-TR", "en-US"))}, ${e.where}: ${e.message}`);
       } catch (err) {
         // 404: an older worker. Right after a deploy the brain itself may still be on the old code.
-        if (!/404/.test(String(err))) warn("Beyin", err instanceof Error ? err.message : String(err));
+        if (!/404/.test(String(err))) warn(say("Beyin", "Brain"), err instanceof Error ? err.message : String(err));
       }
     } catch (err) {
       fail(say("Canlı Auth (/radar)", "Live auth (/radar)"), err instanceof Error ? err.message : String(err));
@@ -3095,105 +3125,6 @@ async function cmdDoctor(flags: Record<string, string | boolean>): Promise<void>
   }
 }
 
-const HELP_TR = `Trunkmates CLI — Çoklu-Ajan Merkezi Beyin ve PR'sız Paralel İniş Aracı
-
-Kullanım:
-  trunkmates setup [--url <worker-url>] [--api-key <key>] [--routine-url <url>] [--routine-token <token>] [--deploy] [--no-persist-key] [--yes]
-  trunkmates init [--project <id>] [--url <worker-url>] [--routine-url <url>] [--skip-migrate] [--redetect-lanes] [--redetect-flows] [--open-http-hooks] [--branch <dal>] [--lang tr|en] [--no-starter] [--yes]
-  trunkmates init --remove               (kurulumu bu depodan çıkar; senin ayarlarına dokunmaz)
-  trunkmates doctor [--url <worker-url>]
-  trunkmates rules                       (ajanların önüne her oturumda kendiliğinden gelenler: kurallar, skill tanıtımları, kancalar; ne eskimiş, ne iki kez yazılmış, nasıl toparlanır)
-  trunkmates rules --save | --compare    (toparlamadan önce kopya al; sonra neyin nereye taşındığını ve neyin hiçbir yerde kalmadığını gör)
-  trunkmates trust <worker-url>          (ikinci bir beynin adresine anahtar gönderilmesine izin ver)
-  trunkmates vault                       (projenin şifre kasası: içindeki adlar, eksikler)
-  trunkmates vault run [--only AD,AD] -- <komut>   (komuta şifreleri verir, çıktısında gizler)
-  trunkmates vault set AD | --from .env [AD …] [--replace]
-  trunkmates vault pull [--to .env] [--only AD,AD] [--replace]   (eksikleri git'in yok saydığı bir dosyaya yazar)
-  trunkmates vault create | key [--show] | remove AD …
-  trunkmates worktree <task-id> [--base <branch>]
-  trunkmates status [--scope <path>]
-  trunkmates handoff <task-id> [--goal <metin>] [--next <adım>] [--dead-end <not>] [--clear-patch] [--takeover] [--allow-secrets] [--profile <dir>]
-  trunkmates resume <task-id> [--apply-patch] [--takeover]
-  trunkmates report [--days 7] [--json]       # Hangi uyarı kaç kez işe karıştı, hangi araç hiç kullanılmadı
-  trunkmates recover <task-id> [yedek]        # Oturumun origin'e gitmemiş kodunu yedekten yeni bir çalışma kopyasına açar
-  trunkmates land [--session <id>] [--task <id>] [--override-reason <metin>] [--dry-run] [--all-tests] [--fresh-baseline] [--accept-test-change] [--chunk-files 25]
-  trunkmates index [--full] [--since-brain] [--files a.ts,b.ts] [--chunk-files 25]
-  trunkmates publish-skeleton <contract-id> <dosya1> [dosya2...] [--typecheck <komut> | --skip-typecheck] [--no-push]
-  trunkmates daemon [--task <id>]
-  trunkmates channel [--task <id>]
-  trunkmates wake-register --kind <claude_routine|webhook|daemon_ws> --url <endpoint> [--task <id>] [--secret-env <NAME>]
-  trunkmates migrate-memory [--from <dosya|klasör>] [--from-beyin [<beyin.db|klasör>]] [--claude-config-dir <dizin>] [--dry-run] [--yes]
-  trunkmates migrate-tasks [--from-beyin <beyin.db|klasör>] [--max-age-days 30] [--dry-run] [--yes]
-  trunkmates config-sync
-  Proje sahibi (DASHBOARD_TOKEN ister):
-  trunkmates export [<dosya.jsonl>]      (yedek; kod haritası hariç her şey)
-  trunkmates import <dosya.jsonl>        (yalnız boş bir projeye)
-  trunkmates restore --at <zaman> | --bookmark <işaret> [--confirm <proje>]   (son 30 gün)
-  trunkmates delete <tür> <kimlik>  |  trunkmates delete project --confirm <proje>
-
-Ortam Değişkenleri:
-  BRAIN_API_KEY          Worker Bearer API anahtarı (zorunlu)
-  BRAIN_VAULT_KEY        Kasanın anahtarı (bulut ortamında; bilgisayarda 'trunkmates vault key' kaydeder)
-  DASHBOARD_TOKEN        Proje sahibinin anahtarı (pano girişi, kasayı silme; komutlarda yalnız export/import/restore/delete)
-  AGENT_BRAIN_URL        Worker URL (.agent-brain.json içindeki workerUrl değerini ezer)
-  AGENT_BRAIN_SESSION_ID Oturum kimliği
-  AGENT_BRAIN_LANG       tr | en: iletilerin dili (yoksa .agent-brain.json içindeki language, o da yoksa sistemin dili)
-`;
-
-const HELP_EN = `Trunkmates CLI — shared brain for many coding agents, and parallel landing without pull requests
-
-Usage:
-  trunkmates setup [--url <worker-url>] [--api-key <key>] [--deploy] [--no-persist-key] [--yes]
-                                          once per machine; --deploy also creates your Cloudflare Worker
-  trunkmates init [--project <id>] [--branch <branch>] [--url <worker-url>] [--lang tr|en] [--skip-migrate]
-                   [--redetect-lanes] [--redetect-flows] [--open-http-hooks] [--no-starter] [--yes]
-                                          connect this repository
-  trunkmates init --remove               take the setup out of this repository; your own settings stay
-  trunkmates doctor [--url <worker-url>] check the setup
-  trunkmates rules                       what comes to agents by itself in every session: rules, descriptions of skills, hooks; what is out of date or stands there twice, and how to tidy up
-  trunkmates rules --save | --compare    keep a copy before tidying up; afterwards see what moved where and what stands nowhere any more
-  trunkmates trust <worker-url>          allow the key to be sent to a second brain of yours
-  trunkmates vault                       the project's vault: the names in it, and what is missing
-  trunkmates vault run [--only NAME,NAME] -- <command>     gives the secrets to a command and hides them in its output
-  trunkmates vault set NAME | --from .env [NAME ...] [--replace]
-  trunkmates vault pull [--to .env] [--only NAME,NAME] [--replace]     writes what is missing to a file git ignores
-  trunkmates vault create | key [--show] | remove NAME ...
-  trunkmates worktree <task-id> [--base <branch>]
-  trunkmates status [--scope <path>]
-  trunkmates handoff <task-id> [--goal <text>] [--next <step>] [--dead-end <note>] [--clear-patch] [--takeover] [--allow-secrets]
-  trunkmates resume <task-id> [--apply-patch] [--takeover]
-  trunkmates report [--days 7] [--json]       # What the brain did for the agents, and which tools nobody calls
-  trunkmates recover <task-id> [backup]       # Opens a session's work that never reached origin in a new work tree
-  trunkmates land [--task <id>] [--session <id>] [--override-reason <text>] [--dry-run] [--all-tests] [--fresh-baseline] [--accept-test-change]
-                                          test your lane, then push to the default branch, one at a time
-  trunkmates index [--full] [--since-brain] [--files a.ts,b.ts]
-  trunkmates publish-skeleton <contract-id> <file> [file...] [--typecheck <command> | --skip-typecheck] [--no-push]
-  trunkmates daemon [--task <id>]
-  trunkmates channel [--task <id>]
-  trunkmates wake-register --kind <claude_routine|webhook|daemon_ws> --url <endpoint> [--task <id>] [--secret-env <NAME>]
-  trunkmates migrate-memory [--from <file|folder>] [--claude-config-dir <folder>] [--dry-run] [--yes]
-  trunkmates migrate-tasks [--from-beyin <db|folder>] [--max-age-days 30] [--dry-run] [--yes]
-  trunkmates config-sync
-
-  Project owner only (needs DASHBOARD_TOKEN):
-  trunkmates export [<file.jsonl>]       backup; everything but the code map
-  trunkmates import <file.jsonl>         into an empty project only
-  trunkmates restore --at <time> | --bookmark <mark> [--confirm <project>]     the last 30 days
-  trunkmates delete <kind> <id>  |  trunkmates delete project --confirm <project>
-
-Environment:
-  BRAIN_API_KEY           key of your Worker (required)
-  BRAIN_VAULT_KEY         key of the vault (for cloud environments; on a computer 'trunkmates vault key' saves it)
-  DASHBOARD_TOKEN         the owner's key (for the dashboard and to delete a vault; of the commands, only export/import/restore/delete)
-  AGENT_BRAIN_URL         Worker URL, instead of the one in .agent-brain.json
-  AGENT_BRAIN_SESSION_ID  session id
-  AGENT_BRAIN_LANG        tr | en: what Trunkmates speaks (else language in .agent-brain.json, else the system's language)
-`;
-
-function printHelp(): void {
-  console.log(lang() === "tr" ? HELP_TR : HELP_EN);
-}
-
 /** Commands that do not operate on a repository (they never change directory). */
 const NON_REPO_COMMANDS = new Set(["setup", "help", "--help", "-h"]);
 
@@ -3207,7 +3138,7 @@ async function main(): Promise<void> {
   lang(); // settled before the command: `init --remove` deletes the file that says it
   // Yardım ve bilinmeyen bayrak, komut hiçbir şey yapmadan ÖNCE (land --help gerçek iniş başlatıyordu).
   if (yardimIstendi(command, positionals, flags)) {
-    printHelp();
+    console.log(helpText(command, positionals[0]));
     return;
   }
   const bilinmeyen = bilinmeyenBayraklar(command, flags);
@@ -3283,7 +3214,9 @@ async function main(): Promise<void> {
       break;
     }
     case "land":
-      await cmdLand(flags);
+      await cmdLand(flags).catch((err: unknown) => {
+        throw brainMissing(err);
+      });
       break;
     case "index":
       await (process.env.AGENT_BRAIN_AUTO_INDEX_RUN === "1" ? runAutoIndex(() => cmdIndex(flags)) : cmdIndex(flags));

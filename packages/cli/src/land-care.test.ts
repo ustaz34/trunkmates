@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { fetchRebaseAndPushMain, rebaseOrAbort } from "./git.js";
+import { captureHandoffPatch, fetchRebaseAndPushMain, rebaseOrAbort, stageWorkingChanges } from "./git.js";
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), "index.js");
 // Submodules of these tests are folders on this computer, which git does not follow by itself.
@@ -106,6 +106,139 @@ async function world(run: (w: World) => Promise<void>, answer: Answer = () => un
   }
 }
 const pendingFile = (w: World) => path.join(w.work, ".git", "agent-brain-pushed.json");
+
+describe("land says what an agent needs to know", { concurrency: 5 }, () => {
+  it("the task of the landing is the one the brain found for the session", () =>
+    world(async (w) => {
+      w.commit(w.work, "a.txt", "1");
+      const r = await w.land();
+      assert.equal(r.status, 0, r.out);
+      assert.match(r.out, /BAŞARILI![^\n]*görev=session-s/);
+      assert.doesNotMatch(r.out, /görev kimliği yok|bağlanmayacak/);
+    }, (sub) => (sub === "landing/complete" ? { body: { entry: { id: "q1", status: "landed", task_id: "session-s" }, promoted_next: null } } : undefined)));
+
+  it("a work tree of this repository inside it, as Claude Code makes for a subagent, is nobody's change here", () =>
+    world(async (w) => {
+      const agent = path.join(w.work, ".claude", "worktrees", "agent-1");
+      w.git(w.work, "worktree", "add", "-q", "-b", "agent-1", agent);
+      fs.writeFileSync(path.join(agent, "half.txt"), "1");
+      fs.writeFileSync(path.join(w.work, "a.txt"), "1");
+      w.git(w.work, "add", "a.txt");
+      w.git(w.work, "commit", "-qm", "a");
+      const r = await w.land();
+      assert.equal(r.status, 0, r.out);
+      assert.equal(w.onMain("a.txt"), "1");
+      assert.deepEqual(w.sent.find((s) => s.sub === "landing/acquire")?.body.changed_files, ["a.txt"]);
+      // Nor does it travel with a handoff or a backup: there it would be a submodule without an address.
+      fs.writeFileSync(path.join(w.work, "b.txt"), "1");
+      const patch = captureHandoffPatch(w.git(w.work, "rev-parse", "HEAD"), w.work);
+      assert.deepEqual([patch.files, patch.skipped], [["b.txt"], []]);
+      assert.deepEqual(stageWorkingChanges(w.work), ["b.txt"]);
+      // Another repository in here is still something to decide about.
+      w.git(w.work, "commit", "-qm", "b");
+      w.git(w.root, "clone", "-q", w.other, path.join(w.work, "vendor"));
+      const again = await w.land();
+      assert.equal(again.status, 1, again.out);
+      assert.match(again.out, /vendor/);
+    }));
+
+  it("unfinished files in the folder: whose they may be, and how to land without them", () =>
+    world(async (w) => {
+      w.commit(w.work, "a.txt", "1");
+      fs.writeFileSync(path.join(w.work, "half.txt"), "1");
+      const r = await w.land();
+      assert.equal(r.status, 1, r.out);
+      const way = /half\.txt[^]*başka bir oturum[^]*(git worktree add --detach "([^"]+)" HEAD)/.exec(r.out);
+      assert.ok(way, r.out);
+      w.git(w.work, "worktree", "add", "-q", "--detach", way[2]!, "HEAD");
+      assert.match(r.out, /inmemesi gereken commit[^]*git cherry-pick/);
+      const there = await w.landIn(way[2]!);
+      assert.equal(there.status, 0, there.out);
+      assert.deepEqual([w.onMain("a.txt"), w.onMain("half.txt")], ["1", null]);
+    }));
+
+  it("a repository without a remote: says so, instead of nothing to land", () =>
+    world(async (w) => {
+      w.commit(w.work, "a.txt", "1");
+      w.git(w.work, "remote", "remove", "origin");
+      const r = await w.land();
+      assert.equal(r.status, 1, r.out);
+      assert.match(r.out, /git remote add origin/);
+    }));
+
+  it("a test command that stays to wait for changes is stopped, and it says what to change", () =>
+    world(async (w) => {
+      w.commit(w.work, "a.txt", "1");
+      const t = Date.now();
+      const r = await w.land();
+      assert.equal(r.status, 1, r.out);
+      assert.match(r.out, /izleme kipi[^]*\.agent-brain\.json/);
+      assert.equal(w.onMain("a.txt"), null);
+      assert.ok(Date.now() - t < 60_000);
+    }, undefined, `node -e "console.log('Waiting for file changes...');setInterval(()=>{},1000)"`));
+
+  it("a brain that refuses the key, or does not answer: nothing is lost, and nobody pushes by hand", () =>
+    world(async (w) => {
+      w.commit(w.work, "a.txt", "1");
+      for (const [args, why] of [[[], /anahtarı kabul etmedi \(401\)[^]*BRAIN_API_KEY[^]*trunkmates doctor/], [["--url", "http://127.0.0.1:1"], /Beyne ulaşılamadı/]] as const) {
+        const r = await w.land(...args);
+        assert.equal(r.status, 1, r.out);
+        assert.match(r.out, why);
+        assert.match(r.out, /Hiçbir şey push edilmedi[^]*yeniden 'trunkmates land'[^]*elle push yapma/);
+      }
+      assert.equal(w.onMain("a.txt"), null);
+    }, () => ({ status: 401, body: { ok: false, error: "Unauthorized" } })));
+
+  it("an answer that is missing after the push does not say that nothing was pushed", () =>
+    world(async (w) => {
+      w.commit(w.work, "a.txt", "1");
+      const r = await w.land();
+      assert.equal(w.onMain("a.txt"), "1");
+      assert.doesNotMatch(r.out, /Hiçbir şey push edilmedi/);
+    }, (sub) => (/^(landing|config)/.test(sub) ? undefined : { status: 401, body: { ok: false, error: "Unauthorized" } })));
+
+  it("nor does the next command, while the brain is still away", () =>
+    world(async (w) => {
+      w.commit(w.work, "a.txt", "1");
+      await w.land();
+      assert.equal(w.onMain("a.txt"), "1");
+      const again = await w.land("--url", "http://127.0.0.1:1");
+      assert.equal(again.status, 1, again.out);
+      assert.doesNotMatch(again.out, /Hiçbir şey push edilmedi/);
+      assert.match(again.out, /zaten ana dalda[^]*yeniden 'trunkmates land'/);
+      // Work on top of it has not gone out.
+      w.commit(w.work, "b.txt", "1");
+      assert.match((await w.land("--url", "http://127.0.0.1:1")).out, /Hiçbir şey push edilmedi/);
+    }, (sub) => (sub === "landing/complete" ? { status: 503, body: { ok: false, error: "down" } } : undefined)));
+
+  it("a main branch that takes no direct push: the commands for a pull request", () =>
+    world(async (w) => {
+      const refuse = path.join(w.root, "origin.git", "hooks", "pre-receive");
+      fs.writeFileSync(refuse, "#!/bin/sh\nwhile read a b ref; do [ \"$ref\" = refs/heads/main ] && echo 'error: GH006: Protected branch update failed' >&2 && exit 1; done; exit 0\n", { mode: 0o755 });
+      w.commit(w.work, "a.txt", "1");
+      const sha = w.git(w.work, "rev-parse", "HEAD").slice(0, 8);
+      const onMain = await w.land();
+      assert.equal(onMain.status, 1, onMain.out);
+      assert.ok(onMain.out.includes(`git push origin HEAD:refs/heads/work/${sha}`), onMain.out);
+      w.git(w.work, "checkout", "-q", "-b", "quote");
+      const r = await w.land();
+      const push = /git push origin HEAD:refs\/heads\/quote/.exec(r.out);
+      assert.ok(push, r.out);
+      assert.match(r.out, /gh pr create --base main --head quote --fill/);
+      w.git(w.work, ...push[0].split(" ").slice(1));
+      // Main goes on; the landing rebases the branch that is on origin already.
+      const hooks = path.join(w.root, "origin.git", "hooks");
+      fs.renameSync(refuse, path.join(hooks, "off"));
+      w.git(w.other, "pull", "-q");
+      w.commit(w.other, "c.txt", "1");
+      w.git(w.other, "push", "-q", "origin", "main");
+      fs.renameSync(path.join(hooks, "off"), refuse);
+      const later = /git push (.*) origin HEAD:refs\/heads\/quote/.exec((await w.land()).out);
+      assert.ok(later);
+      w.git(w.work, ...later[0].split(" ").slice(1));
+      assert.equal(w.git(path.join(w.root, "origin.git"), "rev-parse", "quote"), w.git(w.work, "rev-parse", "HEAD"));
+    }));
+});
 
 describe("land looks after what it finds", { concurrency: 5 }, () => {
   it("a rebase the user is in the middle of stays as it is", () =>
@@ -265,6 +398,20 @@ describe("land looks after what it finds", { concurrency: 5 }, () => {
       assert.equal(wanted.status, 0, wanted.out);
       assert.equal(w.onMain("sizinti.txt"), "gizli");
     }));
+
+  it("a test that fails because nothing is installed here says that", () =>
+    world(async (w) => {
+      w.commit(w.work, "package.json", JSON.stringify({ devDependencies: { vitest: "3" } }));
+      fs.writeFileSync(path.join(w.work, "pnpm-lock.yaml"), "");
+      w.git(w.work, "add", "-A");
+      w.git(w.work, "commit", "-qm", "lock");
+      const r = await w.land();
+      assert.equal(r.status, 1, r.out);
+      assert.match(r.out, /kurulu değil[^\n]*pnpm install/);
+      fs.mkdirSync(path.join(w.work, "node_modules"));
+      fs.writeFileSync(path.join(w.work, ".git", "info", "exclude"), "node_modules\n");
+      assert.doesNotMatch((await w.land()).out, /kurulu değil/);
+    }, undefined, "node -e process.exit(1)"));
 
   it("a red test on a branch that is behind names the way out", () =>
     world(

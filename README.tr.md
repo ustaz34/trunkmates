@@ -69,6 +69,7 @@ Bir ajan otuz aracı aklında tutamaz, tutması da gerekmez. Kancalar ne yaptı�
 | --- | --- |
 | Oturum açılır | Kendisine verilen asıl iş, kimin ne üzerinde çalıştığı, açık sözleşmeler, devralabileceği yarım işler |
 | Siz mesaj yazarsınız | O işle ilgili en çok iki kayıtlı karar ya da tuzak |
+| Bir klasörü başka bir oturumla paylaşır | Yanında kimin dosyalarının durduğu; yalnız kendininkileri commit'ler |
 | Bir dosyayı düzenlemeden önce | Önceki oturumların o dosya için bıraktığı dersler, orada denenip tutmamış yollar, dosyada inmemiş değişikliği olanlar, bitmemiş işinde onu kullananlar, ona bağlı dosyalar |
 | Düzenlemeden sonra | Kullandığı bir dosyayı başka bir oturum değiştiriyor ya da ikisi aynı satırları değiştirdi |
 | Bir komut hata verir | Bu hatanın kayıtlı çözümü. Çözüm yoksa ve hatayı başka bir oturum da gördüyse: aşınca yaz. Üst üste dördüncüde: başka yol dene |
@@ -161,7 +162,7 @@ trunkmates doctor
 
 `init`'in yazdığı dosyaları (`.agent-brain.json`, `.mcp.json`, `.claude/settings.json`, `.claude/hooks/agent-brain-*.mjs` ve `CLAUDE.md` ya da `AGENTS.md`) commit'leyip ana dala itin. Yeni worktree'ler, bulut oturumları ve ekip arkadaşları kurulumu oradan alır. Dosyalarda anahtar yoktur.
 
-* Depoda `origin` adlı bir uzak depo olmalı ve hesabınız ana dala itebilmelidir.
+* Depoda `origin` adlı bir uzak depo olmalı ve hesabınız ana dala itebilmelidir. İtemiyorsa `trunkmates land` testleri koşar ve pull request açan komutları yazar.
 * `init` şunların test komutunu bulur: `package.json` betikleri, pytest, Django, Go, Rust, Maven, Gradle, .NET, Ruby, PHP, Elixir, Swift, Dart, Deno ve Makefile'ın `test` hedefi. Çok dilli depoda her dil, kendi testi olan her parça ayrı şerit olur. Bulamazsa `.agent-brain.json` içinde `lanes[].testCommand` yazılana kadar iniş durur.
 * Projede ajanlar için henüz kural yoksa `init`, komutlarını ve neyin önce size sorulacağını yazan kısa bir `CLAUDE.md` başlatır (`--no-starter` bunu atlar). Var olana yalnız kendi bloğunu ekler.
 * `init` beyne bağlanamazsa nedenini söyler. Adres yanlışsa: `trunkmates init --url https://<adres>`. Anahtar yanlışsa: `trunkmates setup --url <adres> --api-key <BRAIN_API_KEY>`.

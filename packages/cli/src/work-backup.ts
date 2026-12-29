@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { AgentBrainConfig } from "@agent-brain/shared";
 import type { BrainClient } from "./client.js";
-import { type CapturedPatch, applyPatchText, captureHandoffPatch, getBaseMainSha, getRepoRoot, hasOriginRemote, runGit, secretsToShare, tryRunGit } from "./git.js";
+import { type CapturedPatch, applyPatchText, captureHandoffPatch, getBaseMainSha, getDirtyPaths, getRepoRoot, hasOriginRemote, runGit, secretsToShare, tryRunGit } from "./git.js";
 import { fetchHandoffPatch } from "./handoff-patch.js";
 import { plainText } from "./resume-text.js";
 
@@ -53,7 +53,7 @@ export function captureUnpushed(root: string, defaultBranch: string): { base: st
   const none: CapturedPatch = { patch: "", files: [], skipped: [] };
   // Committed and pushed: origin is the backup.
   const pushed = hasOriginRemote(root) && runGit(["rev-list", "--max-count=1", "HEAD", "--not", "--remotes=origin"], root) === "";
-  if (pushed && runGit(["status", "--porcelain", "--untracked-files=normal"], root) === "") return { base, captured: none };
+  if (pushed && getDirtyPaths(root).length === 0) return { base, captured: none };
   const leaveOut = new Map<string, string>();
   let captured = none;
   const take = () => {
@@ -100,7 +100,7 @@ function treeState(root: string): TreeState {
   return {
     branch,
     head: tryRunGit(["rev-parse", "HEAD"], root) ?? "",
-    dirty: runGit(["status", "--porcelain", "--untracked-files=normal"], root) !== "",
+    dirty: getDirtyPaths(root).length > 0,
     stash: stashesOf(root, branch)[0]?.[0] ?? ""
   };
 }

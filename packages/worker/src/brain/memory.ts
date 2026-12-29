@@ -341,6 +341,12 @@ export class BrainMemory extends BrainSessions {
     };
   }
 
+  /** One record by its id, whatever its status. */
+  async memoryItem(input: { projectId: string; id: string }): Promise<MemoryItem | null> {
+    this.ensureProjectId(input.projectId);
+    return this.ctx.storage.sql.exec<MemoryItem>("SELECT * FROM memory_items WHERE id = ?", input.id).toArray()[0] ?? null;
+  }
+
   /** Backward-compatible array form; every item carries search_mode / search_reason. */
   async memorySearch(input: {
     projectId: string;

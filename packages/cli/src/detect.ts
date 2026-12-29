@@ -28,6 +28,27 @@ export function detectPackageManager(dir: string): PackageManager {
   return "npm";
 }
 
+/** Why a test could not even begin: a fresh clone or work tree has no packages. null when they are there, or none are needed. */
+export function notInstalled(cwd: string, exitCode: number): string | null {
+  const pkg = readPackageJson(cwd);
+  const needs = pkg && [pkg.dependencies, pkg.devDependencies].some((d) => d && typeof d === "object" && Object.keys(d).length > 0);
+  // Node looks in the folders above as well.
+  const found = (dir: string): boolean => exists(dir, "node_modules") || exists(dir, ".pnp.cjs") || (path.dirname(dir) !== dir && found(path.dirname(dir)));
+  if (needs && !found(cwd)) {
+    const install = `${detectPackageManager(cwd)} install`;
+    return say(
+      `Paketler bu kopyada kurulu değil (node_modules yok), hata büyük ihtimalle bundan. Önce: ${install}`,
+      `The packages are not installed in this copy (no node_modules), which is most likely why. First: ${install}`
+    );
+  }
+  // What a shell answers for a command it does not know.
+  if (exitCode === 127 || exitCode === 9009) return say(
+    "Test komutunun çalıştırdığı bir program bu bilgisayarda yok; kurulum adımı eksik olabilir.",
+    "A program the test command starts is not on this computer; a setup step may be missing."
+  );
+  return null;
+}
+
 export function readScripts(dir: string): Record<string, string> {
   const pkg = readPackageJson(dir);
   const scripts = pkg && typeof pkg.scripts === "object" && pkg.scripts !== null ? (pkg.scripts as Record<string, unknown>) : {};
@@ -176,6 +197,24 @@ export function hasRealTestScript(scripts: Record<string, string>): boolean {
   return typeof scripts.test === "string" && !/no test specified/i.test(scripts.test);
 }
 
+/** A script that stays to wait for changes when nobody sets CI: it would hold a landing until the time limit. */
+const ENDLESS: Array<[RegExp, RegExp, string | null]> = [
+  [/\breact-scripts\s+test\b/, /--watchAll=false|\bCI=/, "--watchAll=false"],
+  [/\bng\s+test\b/, /--no-watch|--watch[= ]false/, "--watch=false"],
+  [/(^|\s)(--watch(All)?|vitest\s+(watch|dev))(\s|$)/, /--watch(All)?[= ]false/, null]
+];
+
+/** The test script that ends by itself, and the flag it needs for that. */
+function testScript(scripts: Record<string, string>): { name: string; flag: string | null } | null {
+  if (!hasRealTestScript(scripts)) return null;
+  const endless = (text: string) => ENDLESS.find(([is, not]) => is.test(text) && !not.test(text));
+  const stays = endless(scripts.test!);
+  if (!stays) return { name: "test", flag: null };
+  if (stays[2]) return { name: "test", flag: stays[2] };
+  const once = ["test:run", "test:ci", "test:once", "ci:test"].find((n) => typeof scripts[n] === "string" && !endless(scripts[n]));
+  return { name: once ?? "test", flag: null };
+}
+
 /** `<pm> run a && <pm> run b` for the scripts that exist, or null when none does. */
 function scriptChain(pm: PackageManager, scripts: Record<string, string>, names: Array<string | null>, subdir = ""): string | null {
   const cmds = names
@@ -228,10 +267,16 @@ function packageTestCommand(root: string, rel: string, rootPm: PackageManager): 
   if (!exists(dir, "package.json")) return null;
   const scripts = readScripts(dir);
   const pm = rel && hasLockfile(dir) ? detectPackageManager(dir) : rootPm;
-  return scriptChain(pm, scripts, [pickScript(scripts, TYPECHECK_SCRIPT_NAMES), hasRealTestScript(scripts) ? "test" : null], rel);
+  const test = testScript(scripts);
+  const command = scriptChain(pm, scripts, [pickScript(scripts, TYPECHECK_SCRIPT_NAMES), test?.name ?? null], rel);
+  // npm needs `--` to pass a flag on; the others take it as it is.
+  return test?.flag ? `${command}${pm === "npm" ? " --" : ""} ${test.flag}` : command;
 }
 
 const DOC_DIRS = ["docs", "doc", "wiki"];
+/** Where the tests of the root's code go: often not there yet when the lanes are set up. */
+const TEST_DIRS = ["test", "tests", "__tests__", "spec"];
+const JS_CODE = /\.([cm]?[jt]sx?|vue|svelte|astro)$/i;
 /** Folders that hold somebody else's code, build output or material for tests: not parts of the project. */
 export const NOT_PARTS = /^([._].*|node_modules|vendor|third_party|archived?|dist|build|out|target|venv|env|testdata|fixtures?|examples?|samples?|templates?)$/i;
 
@@ -271,6 +316,8 @@ export function detectProjectLanes(cwd: string = process.cwd()): LaneConfig[] {
     otherTest ??
     NO_TEST_COMMAND;
   const usedDirs = new Set<string>();
+  /** The lane of the root's own code, when there is one. */
+  let rootLane: LaneConfig | null = null;
 
   // 1. Mobile / Expo lane
   if (exists(cwd, "apps/mobile")) {
@@ -308,13 +355,14 @@ export function detectProjectLanes(cwd: string = process.cwd()): LaneConfig[] {
       }
     })();
     if ("expo" in deps || appJsonHasExpo) {
-      lanes.push({
+      rootLane = {
         id: "mobile",
         paths: ["app/**", "src/**", "components/**"],
         testCommand: rootTest,
         mode: "parallel",
         invalidatesAllLanes: false
-      });
+      };
+      lanes.push(rootLane);
     }
   }
 
@@ -351,13 +399,14 @@ export function detectProjectLanes(cwd: string = process.cwd()): LaneConfig[] {
     if (!lanes.some((l) => l.id === "mobile")) {
       const webPaths = ["src/**", "app/**", "pages/**", "components/**"];
       if (exists(cwd, "public")) webPaths.push("public/**");
-      lanes.push({
+      rootLane = {
         id: "web",
         paths: webPaths,
         testCommand: rootTest,
         mode: "parallel",
         invalidatesAllLanes: false
-      });
+      };
+      lanes.push(rootLane);
     }
   }
 
@@ -439,16 +488,30 @@ export function detectProjectLanes(cwd: string = process.cwd()): LaneConfig[] {
     lanes.push({ id: o.id, paths: o.sources, testCommand: o.command, mode: "parallel", invalidatesAllLanes: false });
   }
 
-  // Ensure at least one parallel app lane if none of mobile/web/functions matched
+  // The folders of the root's own code: without a lane, each change to them would land alone and make everybody test again.
+  const holdsCode = (dir: string, depth = 2): boolean => {
+    try {
+      const entries = fs.readdirSync(path.join(cwd, dir), { withFileTypes: true });
+      return entries.some((e) => e.isFile() && JS_CODE.test(e.name)) || (depth > 0 && names(dir).some((n) => !NOT_PARTS.test(n) && holdsCode(`${dir}/${n}`, depth - 1)));
+    } catch {
+      return false;
+    }
+  };
+  const elsewhere = new Set(["apps", "packages", "shared", "supabase", "prisma", ...DOC_DIRS, ...usedDirs, ...parts.map((p) => p.dir.split("/")[0]!)]);
+  // Beside other parts of the project they may be used by those too: then everybody tests again after a change to them.
+  const alone = parts.length === 0 && lanes.every((l) => l === rootLane);
+  const own = rootPkg && alone ? names("").filter((n) => (!NOT_PARTS.test(n) || n === "__tests__") && !elsewhere.has(n) && holdsCode(n)) : [];
   if (lanes.length === 0) {
-    lanes.push({
-      id: "app",
+    rootLane = {
+      id: freeId("app"),
       paths: ["apps/**", "src/**"],
       testCommand: rootTest,
       mode: "parallel",
       invalidatesAllLanes: false
-    });
+    };
+    lanes.push(rootLane);
   }
+  if (rootLane && rootPkg) rootLane.paths = [...new Set([...rootLane.paths, ...[...own, ...TEST_DIRS.filter((d) => !elsewhere.has(d))].map((d) => `${d}/**`)])];
 
   // 5. Docs lane: documentation needs no build/test and must not take the global serial lock.
   const docDirs = DOC_DIRS.filter((d) => exists(cwd, d));

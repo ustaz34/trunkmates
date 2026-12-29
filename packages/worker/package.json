@@ -1,6 +1,6 @@
 {
   "name": "@agent-brain/worker",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "private": true,
   "description": "Cloudflare Worker + SQLite Durable Object + Remote MCP + HTTP Hooks for Trunkmates",
   "type": "module",

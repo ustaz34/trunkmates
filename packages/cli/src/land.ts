@@ -108,21 +108,29 @@ function writePending(cwd: string, change: (list: PushedLanding[]) => PushedLand
 }
 
 /** Records a pushed commit. The push is a fact: a token that ran out meanwhile does not undo it. */
-async function recordPushed(api: Pick<LandingApi, "completeLanding">, p: PushedLanding): Promise<void> {
+async function recordPushed(api: Pick<LandingApi, "completeLanding">, p: PushedLanding): Promise<string | null> {
   const body = { queue_id: p.queue_id, landed_sha: p.landed_sha, status: "landed" as const, session_id: p.session_id, onto_sha: p.onto_sha };
   try {
-    await api.completeLanding(body);
+    return (await api.completeLanding(body)).entry?.task_id ?? null;
   } catch (err) {
     // "already_landed" means: closed with another commit (the same one is answered with ok).
     if (!(err instanceof AgentBrainApiError && err.status === 409) || err.code === "already_landed") throw err;
-    await api.completeLanding({ ...body, override_reason: say(
+    return (await api.completeLanding({ ...body, override_reason: say(
       "push yapıldı; jeton kayıttan önce doldu",
       "the push went through; the token expired before it was recorded"
-    ) });
+    ) })).entry?.task_id ?? null;
   }
 }
 
 const contains = (cwd: string, ref: string, sha: string): boolean => tryRunGit(["merge-base", "--is-ancestor", sha, ref], cwd) !== null;
+
+/** Is everything on this branch on the main branch already, and does a landing still wait to be recorded? */
+export function alreadyLanded(cwd: string, defaultBranch: string): { all: boolean; unrecorded: boolean } {
+  const unrecorded = readPending(cwd).length > 0;
+  // The run that pushed may have died before git moved its own copy of the branch.
+  if (unrecorded) tryRunGit(["fetch", "origin", defaultBranch], cwd);
+  return { all: contains(cwd, `origin/${defaultBranch}`, "HEAD"), unrecorded };
+}
 
 /** Finishes the records of earlier landings whose push went through but whose completion did not. */
 export async function flushPushedLandings(
@@ -261,7 +269,8 @@ export class LandingTokenKeeper {
 }
 
 export type LandingAttemptResult =
-  | { kind: "landed"; landedSha: string; queueId: string }
+  /** `taskId`: the task the brain tied it to, which may be the one of the session. */
+  | { kind: "landed"; landedSha: string; queueId: string; taskId: string | null }
   | { kind: "reverify"; reason: string }
   | { kind: "dry-run" };
 
@@ -362,8 +371,17 @@ export async function attemptLanding(input: LandingAttemptInput): Promise<Landin
   let record: PushedLanding | null = null;
   try {
     const waitStarted = Date.now();
+    let toldAt = 0;
     while (ticket.status === "waiting" && Date.now() - waitStarted < maxWaitMs) {
-      log(say(`[trunkmates] İniş kuyruğunda bekleniyor (${ticket.queue_id})...`, `[trunkmates] Waiting in the landing queue (${ticket.queue_id})...`));
+      if (Date.now() - toldAt >= 60_000) {
+        toldAt = Date.now();
+        const sec = Math.round((toldAt - waitStarted) / 1000);
+        const why = ticket.reason ? `: ${ticket.reason}` : "";
+        log(say(
+          `[trunkmates] İniş kuyruğunda bekleniyor (${ticket.queue_id}${sec > 0 ? `, ${sec} sn` : ""})${why}`,
+          `[trunkmates] Waiting in the landing queue (${ticket.queue_id}${sec > 0 ? `, ${sec} s` : ""})${why}`
+        ));
+      }
       await sleep(pollMs);
       const polled = await persistently(() => input.api.getLandingEntry(ticket.queue_id), sleep);
       ticket = {
@@ -457,9 +475,10 @@ export async function attemptLanding(input: LandingAttemptInput): Promise<Landin
 
     // The commit is on main now. Never mark this entry aborted; retry the completion a few times.
     let lastErr: unknown = null;
+    let landedTask: string | null = null;
     for (let i = 0; i < 3; i++) {
       try {
-        await recordPushed(input.api, landed);
+        landedTask = await recordPushed(input.api, landed);
         writePending(input.cwd, (l) => l.filter((x) => x.queue_id !== queueId));
         lastErr = null;
         break;
@@ -469,14 +488,15 @@ export async function attemptLanding(input: LandingAttemptInput): Promise<Landin
       }
     }
     if (lastErr) {
+      const why = (lastErr instanceof Error ? lastErr.message : String(lastErr)).replace(/\.+$/, "");
       throw new Error(
         say(
-          `Push yapıldı (${landedSha}) ama sunucuya 'landed' bildirilemedi: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}. Yeniden push gerekmez; 'trunkmates land' bir sonraki çalıştırmada yalnız kaydı tamamlar.`,
-          `The push went through (${landedSha}) but the server could not be told 'landed': ${lastErr instanceof Error ? lastErr.message : String(lastErr)}. No need to push again; the next 'trunkmates land' only completes the record.`
+          `İşiniz ana dalda: push yapıldı (${landedSha}). Yalnız sunucuya bildirilemedi: ${why}. Yeniden push gerekmez; 'trunkmates land' bir sonraki çalıştırmada yalnız kaydı tamamlar.`,
+          `Your work is on the main branch: the push went through (${landedSha}). Only the server could not be told: ${why}. No need to push again; the next 'trunkmates land' only completes the record.`
         )
       );
     }
-    return { kind: "landed", landedSha, queueId: ticket.queue_id };
+    return { kind: "landed", landedSha, queueId: ticket.queue_id, taskId: landedTask ?? input.taskId ?? null };
   } catch (err) {
     const tried = record as PushedLanding | null;
     if (tried && !pushed) {

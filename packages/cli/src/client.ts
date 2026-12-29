@@ -166,6 +166,10 @@ export class BrainClient {
           ? String((parsed as { error: unknown }).error)
           : `HTTP ${res.status}: ${text.slice(0, 300)}`;
       const code = typeof parsed === "object" && parsed !== null && "code" in parsed ? String((parsed as { code: unknown }).code) : null;
+      if (res.status === 401) throw new AgentBrainApiError(say(
+        `Beyin anahtarı kabul etmedi (401): ${this.baseUrl}. BRAIN_API_KEY bu beynin anahtarı değil (export, import, restore ve delete için DASHBOARD_TOKEN). 'trunkmates doctor' denetler; doğrusunu proje sahibi verir.`,
+        `The brain did not accept the key (401): ${this.baseUrl}. BRAIN_API_KEY is not the key of this brain (for export, import, restore and delete: DASHBOARD_TOKEN). 'trunkmates doctor' checks it; the project's owner has the right one.`
+      ), 401, code);
       throw new AgentBrainApiError(say(`Trunkmates API hatası (${method} ${path}): ${errMsg}`, `Trunkmates API error (${method} ${path}): ${errMsg}`), res.status, code);
     }
 

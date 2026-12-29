@@ -34,10 +34,62 @@ describe("a root with more than one language", () => {
     repo({ ...files, "package.json": js() }, (tested) => assert.deepEqual(tested("package.json"), ["npm run test && pytest && cargo test"]));
   });
 
+  it("gets a test that ends by itself, not the one that waits for changes", () => {
+    const of = (scripts: Record<string, string>, lock = "package-lock.json") => {
+      let command: string[] = [];
+      repo({ "package.json": JSON.stringify({ scripts }), [lock]: "", "src/a.js": "" }, (tested) => (command = tested("package.json")));
+      return command;
+    };
+    assert.deepEqual(of({ test: "jest --watch", "test:ci": "jest" }), ["npm run test:ci"]);
+    assert.deepEqual(of({ test: "vitest watch", "test:watch": "vitest", "test:run": "vitest run" }), ["npm run test:run"]);
+    assert.deepEqual(of({ test: "react-scripts test" }), ["npm run test -- --watchAll=false"]);
+    assert.deepEqual(of({ test: "react-scripts test", typecheck: "tsc" }, "pnpm-lock.yaml"), ["pnpm run typecheck && pnpm run test --watchAll=false"]);
+    assert.deepEqual(of({ test: "ng test" }, "yarn.lock"), ["yarn run test --watch=false"]);
+    for (const test of ["react-scripts test --watchAll=false", "CI=true react-scripts test", "ng test --no-watch", "jest --watch=false", "jest", "node watch.js"]) assert.deepEqual(of({ test, "test:ci": "x" }), ["npm run test"], test);
+    assert.deepEqual(of({ test: "jest --watch" }), ["npm run test"], "nothing better is there: the landing says it");
+  });
+
   it("is not a Python project because a tool of it has requirements", () => {
     repo({ "go.mod": "module x", Makefile: "test:\n\tgo test ./...\n", "requirements.txt": "mkdocs\n", "test/a_test.go": "" }, (tested) => {
       assert.deepEqual(tested("main.go"), ["go vet ./... && go test ./..."]);
       assert.deepEqual(tested("NOTICE"), ["go vet ./... && go test ./..."]);
+    });
+  });
+});
+
+describe("a small project with one test command", () => {
+  const laneOf = (files: Record<string, string>, changed: string[]) => {
+    let lane = "";
+    repo(files, (_t, dir) => {
+      const config = AgentBrainConfigSchema.parse({ projectId: "p", workerUrl: "https://x.test", lanes: detectProjectLanes(dir) });
+      lane = classifyChangedFiles(config, changed).effectiveLockKey;
+    });
+    return lane;
+  };
+
+  it("lands code with its test beside the others, not alone", () => {
+    const plain = { "package.json": js("node --test"), "src/a.mjs": "", "server/b.mjs": "", "assets/logo.svg": "" };
+    const serial = laneOf(plain, ["package.json"]);
+    // The folder of the tests may come only after the setup.
+    for (const files of [["src/a.mjs", "test/a.test.mjs"], ["src/a.mjs", "tests/a.mjs"], ["__tests__/a.mjs"], ["server/b.mjs"]]) assert.notEqual(laneOf(plain, files), serial, files.join(" "));
+    assert.equal(laneOf(plain, ["src/a.mjs", "package.json"]), serial);
+    assert.equal(laneOf(plain, ["assets/logo.svg"]), serial, "no code: nobody said what it belongs to");
+    const web = { "package.json": js(), "vite.config.ts": "", "src/a.ts": "", "scripts/build.ts": "" };
+    for (const f of ["tests/a.test.ts", "scripts/build.ts"]) assert.notEqual(laneOf(web, ["src/a.ts", f]), laneOf(web, ["package.json"]), f);
+  });
+
+  it("code beside other parts of the project may be theirs too: everybody tests again after it", () => {
+    const root = { "package.json": js(), "vite.config.ts": "", "src/a.ts": "", "lib/money.ts": "" };
+    const serial = laneOf(root, ["package.json"]);
+    assert.notEqual(laneOf(root, ["lib/money.ts"]), serial);
+    const parts: Array<Record<string, string>> = [{ "apps/mobile/package.json": js("jest"), "apps/mobile/App.tsx": "" }, { "services/api/package.json": js() }, { "services/api/go.mod": "module x" }];
+    for (const part of parts) assert.equal(laneOf({ ...root, ...part }, ["lib/money.ts"]), serial, Object.keys(part)[0]);
+    assert.notEqual(laneOf({ ...root, "services/api/go.mod": "module x" }, ["src/a.ts", "test/a.test.ts"]), serial);
+  });
+
+  it("a folder with tests of its own keeps its own lane", () => {
+    repo({ "package.json": js(), "src/a.ts": "", "e2e/package.json": js("playwright test"), "e2e/a.spec.ts": "" }, (tested) => {
+      assert.deepEqual(tested("e2e/a.spec.ts"), ["npm --prefix e2e run test"]);
     });
   });
 });

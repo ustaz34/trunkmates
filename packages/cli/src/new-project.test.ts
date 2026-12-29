@@ -245,6 +245,11 @@ describe("setup that is not there", () => {
       fs.writeFileSync(path.join(dir, ".claude", "settings.json"), "{}");
       fs.writeFileSync(path.join(dir, ".gitignore"), ".claude/\n");
       const said = (await cli(["doctor"], dir)).out;
+      assert.doesNotMatch(said, /yazılamıyor/);
+      const closed = path.join(dir, "closed");
+      fs.mkdirSync(closed);
+      fs.writeFileSync(path.join(closed, ".agent-brain"), "");
+      assert.match((await cli(["doctor"], dir, { HOME: closed, USERPROFILE: closed })).out, /\[WARN\]\S* [^\n]*closed[^\n]*yazılamıyor/);
       assert.match(said, /\.mcp\.json: dosya yok/);
       assert.match(said, /'\.claude\/\*' yapıp altına '!\.claude\/settings\.json'/);
       assert.match(said, /Git origin/);

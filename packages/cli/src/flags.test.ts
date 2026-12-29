@@ -6,8 +6,30 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { KOMUT_BAYRAKLARI, bilinmeyenBayraklar, parseArgs, yardimIstendi } from "./flags.js";
+import { helpText } from "./help.js";
+import { setLang } from "./lang.js";
 
 const CLI_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "index.js");
+
+describe("help of one command", () => {
+  it("is about that command, in both languages; without one it is all of them", () => {
+    for (const l of ["tr", "en"] as const) {
+      setLang(l);
+      const all = helpText("help");
+      assert.equal(helpText("--help"), all);
+      assert.equal(helpText("nosuch"), all);
+      for (const c of Object.keys(KOMUT_BAYRAKLARI).filter((c) => c !== "backup-work")) {
+        const own = helpText(c);
+        assert.ok(own.length < all.length / 2, `${l} ${c}`);
+        assert.ok(own.includes(`trunkmates ${c}`), `${l} ${c}`);
+        assert.equal(helpText("help", c), own);
+      }
+      assert.match(helpText("vault"), /vault run[^]*vault pull[^]*vault create/);
+      assert.match(helpText("init"), /--redetect-lanes/);
+    }
+    setLang("tr");
+  });
+});
 
 describe("bayrak denetimi (land --help gerçek iniş başlatmasın)", () => {
   it("--help, -h ve help komutu yardım sayılır", () => {
@@ -48,6 +70,9 @@ describe("bayrak denetimi (land --help gerçek iniş başlatmasın)", () => {
       const yardim = spawnSync(process.execPath, [CLI_BIN, "land", "--help"], { cwd: dir, env, encoding: "utf8" });
       assert.equal(yardim.status, 0);
       assert.match(yardim.stdout, /trunkmates land/);
+      // An agent reads the first lines only: they are about the command it asked for.
+      assert.doesNotMatch(yardim.stdout, /trunkmates (setup|vault|delete)/);
+      for (const b of KOMUT_BAYRAKLARI.land!) assert.ok(yardim.stdout.includes(`--${b} `), b);
       assert.doesNotMatch(yardim.stdout + yardim.stderr, /Şerit|Deneme 1\//);
 
       const yanlis = spawnSync(process.execPath, [CLI_BIN, "land", "--dry-rn"], { cwd: dir, env, encoding: "utf8" });

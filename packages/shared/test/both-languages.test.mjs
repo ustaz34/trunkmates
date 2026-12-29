@@ -14,11 +14,13 @@ const LETTER = /[çğışöüÇĞİŞÖÜ]/;
 const WORD =
   /(?<![\w/.-])(yok|ve|ile|bir|bu|dosya|dosyalar|oturum|hata|yeni|eski|mesaj|kilit|gibi|daha|kez|sonra|ama|veya|kod|komut|gerekli|zorunlu|eklendi|kaydedildi|neden|adres|anahtar|kanca|geçersiz|bilinmeyen|bilinmiyor|yeniden|kadar|opsiyonel|ajan|ders|yedek|soru|cevap|karar|istisna|tamam)(?![\w/.-])/i;
 const turkish = (s) => LETTER.test(s) || WORD.test(s);
+/** What the reader fills in, "<ad>": in an English sentence it has an English name. */
+const BLANK = /<(ad|adres|yol|dal|dosya|klasör|kimlik|proje|komut|görev|kayıt|anahtar)>/i;
 
 /** Turkish that is not a sentence to somebody, or that has its English elsewhere. */
 const ALLOWED = [
   // Two whole texts, one per language, picked by lang().
-  ["cli/src/index.ts", /^Trunkmates CLI — /],
+  ["cli/src/help.ts", /^(Trunkmates CLI|trunkmates land) — /],
   ["shared/src/memory-policy.ts", /./],
   ["cli/src/usage-report.ts", /./],
   ["dashboard/src/words.js", /./],
@@ -77,7 +79,7 @@ export function findings(file, source) {
         walk(n.arguments[1], inFunction, "en");
         return;
       }
-      if (isText(n) && turkish(n.text) && side !== "tr" && !allowed(file, n.text)) {
+      if (isText(n) && (turkish(n.text) || (side === "en" && BLANK.test(n.text))) && side !== "tr" && !allowed(file, n.text)) {
         out.push(`${at(n)} ${side === "en" ? "Turkish in the English half" : "no English"}: ${n.text.trim().slice(0, 80)}`);
       }
       const deeper = inFunction || ts.isFunctionLike(n);
@@ -97,6 +99,7 @@ test("the check sees what it is for", () => {
   assert.equal(findings("a.ts", 'const f = () => say("Kilit açıldı", "Kilit açıldı");').length, 1);
   assert.equal(findings("a.ts", 'const NOTE = say("Kilit açıldı", "The lock is open");').length, 1);
   assert.equal(findings("a.ts", 'const f = (n) => say(`${n} dosya`, `${n} files`);').length, 0);
+  assert.equal(findings("a.ts", 'const f = (n) => say(`git remote rename ${n ?? "<ad>"}`, `git remote rename ${n ?? "<ad>"}`);').length, 1);
   assert.equal(findings("a.ts", 'export const S = String.raw`function f() { return "oturum yok"; }`;').length, 1);
 });
 

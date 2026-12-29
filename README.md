@@ -69,6 +69,7 @@ An agent does not remember thirty tools, and it should not have to. The hooks wa
 | --- | --- |
 | The session opens | The job it was given, who is working on what, contracts that are open, unfinished tasks it could take over |
 | You write a message | Up to two saved decisions or pitfalls about that job |
+| It shares a folder with another session | Whose files lie beside its own, so that it commits only its own |
 | Before it edits a file | Lessons earlier sessions saved for that file, approaches that failed there, who else has changes in it that have not landed, whose unfinished work uses it, which files depend on it |
 | After the edit | Another session is changing a file this one uses, or has changed the same lines |
 | A command fails | The fix saved for this error. If there is none and another session has seen the error too: save it once you are past it. The fourth time in a row: try another way |
@@ -161,7 +162,7 @@ trunkmates doctor
 
 Commit the files `init` writes (`.agent-brain.json`, `.mcp.json`, `.claude/settings.json`, `.claude/hooks/agent-brain-*.mjs` and `CLAUDE.md` or `AGENTS.md`) and push them to the default branch. New worktrees, cloud sessions and teammates get the setup from there. The files hold no key.
 
-* The repository needs a remote named `origin`, and your account must be allowed to push to its default branch.
+* The repository needs a remote named `origin`, and your account must be allowed to push to its default branch. Where it is not, `trunkmates land` runs the tests and prints the commands for a pull request.
 * `init` finds the test commands of `package.json` scripts, pytest, Django, Go, Rust, Maven, Gradle, .NET, Ruby, PHP, Elixir, Swift, Dart, Deno, and the `test` target of a Makefile. Every language of a mixed repository, and every part with tests of its own, gets a lane. If it finds none, landing stops until you set `lanes[].testCommand` in `.agent-brain.json`.
 * If the project has no rules for agents yet, `init` starts a short `CLAUDE.md` with its commands and what to ask you first (`--no-starter` leaves that out). To one that exists it only adds a block of its own.
 * If `init` cannot reach the brain, it says why. Wrong address: `trunkmates init --url https://<address>`. Wrong key: `trunkmates setup --url <address> --api-key <BRAIN_API_KEY>`.

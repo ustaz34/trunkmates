@@ -87,6 +87,9 @@ export type ImpactRadiusResultBounded = ImpactRadiusResult & {
   truncated: boolean;
   /** High-degree nodes that were reported but not expanded through. */
   hubs_not_expanded: string[];
+  /** Files with an edge to this one, and files this one has an edge to. */
+  used_by: string[];
+  uses: string[];
 };
 
 export class BrainCodeGraph extends BrainWake {
@@ -386,6 +389,8 @@ export class BrainCodeGraph extends BrainWake {
     let edgeCount = 0;
     let truncated = false;
     const hubsNotExpanded: string[] = [];
+    const usedBy = new Set<string>();
+    const uses = new Set<string>();
     const perQueryLimit = maxNodes * 4;
 
     const degreeAbove = (nodeId: string): boolean => {
@@ -418,6 +423,8 @@ export class BrainCodeGraph extends BrainWake {
         ];
         const frontierSet = new Set(part);
         for (const edge of edges) {
+          if (edge.to_node === startNodeId) usedBy.add(edge.from_node);
+          else if (edge.from_node === startNodeId) uses.add(edge.to_node);
           let neighbor: string | null = null;
           if (frontierSet.has(edge.from_node) && !visited.has(edge.to_node)) neighbor = edge.to_node;
           else if (frontierSet.has(edge.to_node) && !visited.has(edge.from_node)) neighbor = edge.from_node;
@@ -474,6 +481,9 @@ export class BrainCodeGraph extends BrainWake {
       }
     }
 
+    const files = (ids: Set<string>) =>
+      [...ids].filter((id) => id !== startNodeId && id.startsWith("file:")).map((id) => nodeMap.get(id)?.path_or_name ?? id.slice(5)).sort();
+
     // Also include matching `.agent-brain.json` configured flows
     const cfg = this.getStoredConfig();
     for (const fl of cfg?.flows ?? []) {
@@ -494,7 +504,9 @@ export class BrainCodeGraph extends BrainWake {
       edge_count: edgeCount,
       edges_truncated: edgeCount > collectedEdges.length,
       truncated,
-      hubs_not_expanded: hubsNotExpanded.map((id) => nodeMap.get(id)?.path_or_name ?? id).sort()
+      hubs_not_expanded: hubsNotExpanded.map((id) => nodeMap.get(id)?.path_or_name ?? id).sort(),
+      used_by: files(usedBy),
+      uses: files(uses)
     };
   }
 

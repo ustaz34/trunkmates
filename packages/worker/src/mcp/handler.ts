@@ -1,4 +1,5 @@
 import { withoutNotice } from "../brain/notices.js";
+import { MCP_ANSWER_BUDGET, cardView, contractsView, fit, impactView, lean, memoryView, radarView } from "./answer.js";
 import { serverInstructions } from "./instructions.js";
 import { ERROR_ID } from "../brain/errors.js";
 import { ScopePathSchema } from "../brain/path-scope.js";
@@ -46,8 +47,12 @@ const sessionRequired = () =>
   );
 
 function jsonResult(value: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(defused(value), null, 2) }] };
+  return { content: [{ type: "text" as const, text: JSON.stringify(defused(value)) }] };
 }
+
+/** Said once for the whole answer, and only when it is not the full search. */
+const searchMode = (res?: { search_mode: string; search_reason?: string }) =>
+  res ? { search_mode: res.search_mode, ...(res.search_reason ? { search_reason: res.search_reason } : {}) } : {};
 
 function errorResult(text: string) {
   return { isError: true, content: [{ type: "text" as const, text }] };
@@ -165,7 +170,8 @@ async function jsonContentWithAlerts(
   projectId: string,
   sessionId: string | null,
   payload: unknown,
-  opts: { compact?: boolean } = {}
+  /** null: the answer was cut to size already and goes out as it is. */
+  budget: number | null = MCP_ANSWER_BUDGET
 ) {
   // Alerts are consumed (marked seen) per caller session only (#2). A task id in the arguments says
   // what the call is about, not who is calling: it must not take that task's messages.
@@ -179,20 +185,14 @@ async function jsonContentWithAlerts(
       }
     : null;
   const beside = markedAlerts && { ...(advice ? { _brain_advice: advice } : {}), _brain_alerts: markedAlerts };
+  const answer = budget === null ? payload : fit(lean(payload), budget);
   const finalPayload =
-    beside && typeof payload === "object" && payload !== null && !Array.isArray(payload)
-      ? { ...(payload as Record<string, unknown>), ...beside }
+    beside && typeof answer === "object" && answer !== null && !Array.isArray(answer)
+      ? { ...(answer as Record<string, unknown>), ...beside }
       : beside
-        ? { result: payload, ...beside }
-        : payload;
-  return {
-    content: [
-      {
-        type: "text" as const,
-        text: opts.compact ? JSON.stringify(finalPayload) : JSON.stringify(finalPayload, null, 2)
-      }
-    ]
-  };
+        ? { result: answer, ...beside }
+        : answer;
+  return { content: [{ type: "text" as const, text: JSON.stringify(finalPayload) }] };
 }
 
 export function buildProjectMcpServer(
@@ -219,8 +219,8 @@ export function buildProjectMcpServer(
   const respond = (
     payload: unknown,
     sessionId?: string | null,
-    opts: { compact?: boolean } = {}
-  ) => jsonContentWithAlerts(stub, projectId, sessionId ?? headerSessionId, defused(payload), opts);
+    budget?: number | null
+  ) => jsonContentWithAlerts(stub, projectId, sessionId ?? headerSessionId, defused(payload), budget);
 
   // 1. register_session
   server.registerTool(
@@ -252,7 +252,8 @@ export function buildProjectMcpServer(
       });
       // No `_brain_alerts` here: programs (hooks, scripts) register sessions and drop the answer, and
       // the messages in it with it. The session-start hook and every later call deliver them.
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      const answer = { ...result, radar: radarView(result.radar), recent_decisions: result.recent_decisions.map(memoryView) };
+      return { content: [{ type: "text" as const, text: JSON.stringify(fit(lean(defused(answer)), MCP_ANSWER_BUDGET)) }] };
     }
   );
 
@@ -296,8 +297,8 @@ export function buildProjectMcpServer(
     {
       description:
         say(
-          "Aktif oturumları, dokunulan sembolleri, iniş kuyruğunu, şu an çalışılmayan açık görevleri (open_tasks; resume_task ile devralınır; owner_silent_sec varsa sahibi kapanmadı, looks_done varsa işi inmiş) ve son INTERFACE_CHANGED / kritik olayları özetler.",
-          "Sums up the active sessions, the symbols being touched, the landing queue, the open tasks nobody is working on (open_tasks; resume_task takes one over; owner_silent_sec: its owner is not closed, looks_done: its work has landed) and the latest INTERFACE_CHANGED / critical events."
+          "Aktif oturumları, dokunulan sembolleri, iniş kuyruğunu, şu an çalışılmayan açık görevleri (open_tasks; resume_task ile devralınır; owner_silent_sec varsa sahibi kapanmadı, looks_done varsa işi inmiş) ve son 7 günün INTERFACE_CHANGED / kritik olaylarını özetler; bir olayın dosya listesi kısaltılmıştır.",
+          "Sums up the active sessions, the symbols being touched, the landing queue, the open tasks nobody is working on (open_tasks; resume_task takes one over; owner_silent_sec: its owner is not closed, looks_done: its work has landed) and the INTERFACE_CHANGED / critical events of the last 7 days; the file list of an event is shortened."
         ),
       inputSchema: z.object({
         scope: z.string().optional()
@@ -305,7 +306,7 @@ export function buildProjectMcpServer(
     },
     async ({ scope }) => {
       const radar = await stub.getRadar({ projectId, scope });
-      return respond(marked(radar));
+      return respond(marked(radarView(radar)));
     }
   );
 
@@ -349,16 +350,24 @@ export function buildProjectMcpServer(
     {
       description:
         say(
-          "Workers AI + Vectorize ve SQLite üzerinden yalnızca status='active' olan uzun süreli ortak hafıza kayıtlarını (bayatlık uyarısıyla birlikte) arar. score yalnız bu sonuçlar arasındaki sıradır (en iyisi hep 1), ilgililik garantisi değildir. Yeni kaydın anlamla bulunması birkaç dakika sürebilir. older_copies: neredeyse aynısını söyleyen eski kayıtlar; söyledikleri bu kayıtta varsa her biri için review_memory(id, still_valid=false, replaced_by=<bu kaydın id'si>) çağır.",
-          "Searches the long-term shared memory (only records with status='active', with a staleness warning) through Workers AI + Vectorize and SQLite. score is only the order among these results (the best one is always 1), not a promise that it is relevant. It can take a few minutes until a new record is found by meaning. older_copies: older records that say almost the same; if this record covers what they say, call review_memory(id, still_valid=false, replaced_by=<id of this record>) for each."
+          "Workers AI + Vectorize ve SQLite üzerinden yalnızca status='active' olan uzun süreli ortak hafıza kayıtlarını (bayatlık uyarısıyla birlikte) arar. score yalnız bu sonuçlar arasındaki sıradır (en iyisi hep 1), ilgililik garantisi değildir. Yeni kaydın anlamla bulunması birkaç dakika sürebilir. Uzun kayıt kesilir; id tamamını getirir. older_copies: neredeyse aynısını söyleyen eski kayıtlar; söyledikleri bu kayıtta varsa her biri için review_memory(id, still_valid=false, replaced_by=<bu kaydın id'si>) çağır.",
+          "Searches the long-term shared memory (only records with status='active', with a staleness warning) through Workers AI + Vectorize and SQLite. score is only the order among these results (the best one is always 1), not a promise that it is relevant. It can take a few minutes until a new record is found by meaning. A long record is cut; id brings all of it. older_copies: older records that say almost the same; if this record covers what they say, call review_memory(id, still_valid=false, replaced_by=<id of this record>) for each."
         ),
       inputSchema: z.object({
-        query: z.string().min(1),
+        query: z.string().min(1).optional(),
+        id: z.string().min(1).optional().describe(say("Tek kaydı tam metniyle getirir (mem_…); query gerekmez.", "Brings one record in full (mem_…); no query needed.")),
         limit: z.number().int().min(1).max(25).optional(),
         scope: z.string().optional()
       })
     },
     async (args) => {
+      if (args.id) {
+        const item = await stub.memoryItem({ projectId, id: args.id });
+        return item
+          ? respond({ _trust: trustMark(), count: 1, items: [item] }, undefined, Infinity)
+          : errorResult(say(`Hafıza kaydı bulunamadı: '${args.id}'`, `Memory not found: '${args.id}'`));
+      }
+      if (!args.query) return errorResult(say("query ya da id gerekli.", "query or id is required."));
       const results = await stub.memorySearch({
         projectId,
         query: args.query,
@@ -370,7 +379,8 @@ export function buildProjectMcpServer(
         count: results.length,
         stale_warning_count: results.filter((r) => r.staleness_status === "stale_review_needed")
           .length,
-        items: results
+        ...searchMode(results[0]),
+        items: results.map(({ search_mode: _mode, search_reason: _why, ...item }) => memoryView(item))
       });
     }
   );
@@ -547,9 +557,7 @@ export function buildProjectMcpServer(
       });
       // #18: compact JSON within Claude Code's MCP output limit; a large patch is paged with
       // get_handoff_patch_chunk (patch_info.inline=false).
-      return respond(marked(fitResumeBundle(bundle as unknown as Record<string, unknown>)), sid, {
-        compact: true
-      });
+      return respond(marked(fitResumeBundle(bundle as unknown as Record<string, unknown>)), sid, null);
     }
   );
 
@@ -724,7 +732,7 @@ export function buildProjectMcpServer(
           content: [{ type: "text" as const, text: res.error }]
         };
       }
-      return respond(marked(res), undefined);
+      return respond(marked(res), undefined, Infinity);
     }
   );
 
@@ -733,23 +741,25 @@ export function buildProjectMcpServer(
     "get_contracts",
     {
       description: say(
-        "Aktif sözleşmeleri, sürümlerini, durumlarını ve abonelerini listeler.",
-        "Lists the active contracts with their versions, statuses and subscribers."
+        "Sözleşmeleri sürümleri, durumları ve aboneleriyle listeler; contract_id tek birini getirir. İşi çoktan inmiş olanlar yalnız status=\"landed\" ile gelir.",
+        "Lists the contracts with their versions, statuses and subscribers; contract_id brings one. Those whose work landed long ago come only with status=\"landed\"."
       ),
       inputSchema: z.object({
+        contract_id: z.string().optional(),
         status: ContractStatusSchema.optional(),
         owner_task_id: z.string().optional(),
         task_id: z.string().optional()
       })
     },
     async (args) => {
-      const contracts = await stub.getContracts({
+      const contracts = (await stub.getContracts({
         projectId,
         status: args.status,
         owner_task_id: args.owner_task_id,
         task_id: args.task_id
-      });
-      return respond(marked({ count: contracts.length, contracts }));
+      })).filter((c) => !args.contract_id || c.contract_id === args.contract_id);
+      // One that is asked for by name is compared word by word: it comes whole.
+      return respond(marked(contractsView(contracts, Boolean(args.contract_id || args.status || args.owner_task_id || args.task_id))), undefined, args.contract_id ? Infinity : undefined);
     }
   );
 
@@ -759,8 +769,8 @@ export function buildProjectMcpServer(
     {
       description:
         say(
-          "Verilen dosyanın DO SQLite kod grafı üzerindeki 1-2 hop etki komşularını (dosyalar, ortak SQL tabloları, uç noktalar ve iş akışları) döner.",
-          "Returns the neighbours a change in this file can affect, 1-2 hops away in the code graph (files, shared SQL tables, endpoints and workflows)."
+          "Verilen dosyanın DO SQLite kod grafı üzerindeki 1-2 hop etki komşularını (dosyalar, ortak SQL tabloları, uç noktalar ve iş akışları) döner. used_by: bu dosyayı kullananlar; uses: onun kullandıkları; transitive_neighbors: bir adım ötesi.",
+          "Returns the neighbours a change in this file can affect, 1-2 hops away in the code graph (files, shared SQL tables, endpoints and workflows). used_by: who uses this file; uses: what it uses; transitive_neighbors: one step further."
         ),
       inputSchema: z.object({
         file_path: z.string().min(1),
@@ -773,7 +783,7 @@ export function buildProjectMcpServer(
         file_path: args.file_path && (await place(args.file_path)),
         depth: args.depth
       });
-      return respond(marked(impact));
+      return respond(marked(impactView(impact)));
     }
   );
 
@@ -801,7 +811,8 @@ export function buildProjectMcpServer(
           `${pending} dosyanın anlam dizini henüz hazır değil; bulunamayan bir dosya "yok" demek değildir.`,
           `The meaning index is not ready yet for ${plural(pending, "file")}; a file that is not found does not mean there is "none".`
         ) } : {}),
-        items: res.items.map((i) => ({ ...i, search_mode: res.search_mode, ...(res.search_reason ? { search_reason: res.search_reason } : {}) }))
+        ...searchMode(res),
+        items: res.items.map(cardView)
       });
     }
   );
@@ -1052,9 +1063,7 @@ export function buildProjectMcpServer(
         ));
       }
       const text = JSON.stringify(
-        { trust: AGENT_CONTENT_TRUST, notice: agentContentNotice(), count: messages.length, messages: sanitizeDeep(messages) },
-        null,
-        2
+        { trust: AGENT_CONTENT_TRUST, notice: agentContentNotice(), count: messages.length, messages: lean(sanitizeDeep(messages)) }
       );
       return { content: [{ type: "text" as const, text }] };
     }

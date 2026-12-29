@@ -10,7 +10,7 @@ import { AGENT_BRAIN_HOOK_SCRIPT } from "./hook-script.js";
 import { chosenLang, userLang } from "./lang.js";
 import { AGENT_BRAIN_WAKE_SCRIPT } from "./wake-script.js";
 
-const TURKISH = /[çğışöüÇĞİŞÖÜ]/;
+const TURKISH = /[çğışöüÇĞİŞÖÜ]|\b(Beyin|Kanca|Hata|Ayar|Oturum|Depo|dosya|satir|oturum|gorev|bekliyor|yok|ile|ve)\b/;
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), "index.js");
 
 /** A folder with a project that speaks `language`, and the environment of a computer whose own is `system`. */
@@ -92,6 +92,41 @@ describe("the language Trunkmates speaks", () => {
     } finally {
       server.closeAllConnections();
       server.close();
+    }
+  });
+
+  it("covers what doctor reads from a brain that answers, with its dates and numbers", async () => {
+    let status: Record<string, unknown> | null = null;
+    const server = http.createServer((req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      if (req.url?.endsWith("/status") && !status) return void res.writeHead(500).end('{"error":"broken"}');
+      res.end(JSON.stringify(req.url?.endsWith("/status") ? { status } : req.url?.endsWith("/health") ? { ok: true, version: "0.0.0" } : { active_sessions: [], recent_events: [] }));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    const { dir, env } = project("en", "de_DE.UTF-8", `http://127.0.0.1:${(server.address() as { port: number }).port}`);
+    const { spawn } = await import("node:child_process");
+    const doctor = async () => {
+      let out = "";
+      const p = spawn(process.execPath, [CLI, "doctor"], { cwd: dir, env: { ...env, BRAIN_API_KEY: "abk_test" } });
+      p.stdout.on("data", (c) => (out += c));
+      p.stderr.on("data", (c) => (out += c));
+      await new Promise((r) => p.on("close", r));
+      return out.replaceAll(dir, "").replaceAll("dil ğ-", "");
+    };
+    try {
+      assert.match(await doctor(), /Brain[^]*broken/);
+      const at = Date.now() - 3_600_000;
+      for (const mb of [12, 900]) {
+        status = { database_bytes: mb * 1024 * 1024, code_files: 3, vectors_pending: 2, last_error: { at, where: "alarm", message: "boom" } };
+        const out = await doctor();
+        assert.match(out, new RegExp(`Brain[^]*${mb}\\.0 MB`));
+        assert.ok(out.includes(`${new Date(at).toLocaleString("en-US")}, alarm: boom`), out);
+        assert.doesNotMatch(out, TURKISH);
+      }
+    } finally {
+      server.closeAllConnections();
+      server.close();
+      drop(dir);
     }
   });
 
