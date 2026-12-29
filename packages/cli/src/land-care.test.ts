@@ -326,6 +326,20 @@ describe("land looks after what it finds", { concurrency: 5 }, () => {
       assert.match(again.out, /git submodule update --init libs\/lib/);
     }));
 
+  it("a main branch whose name would go on as a command is refused before anything runs, and the doctor says so", () =>
+    world(async (w) => {
+      const lanes = path.join(w.work, ".agent-brain.json");
+      fs.writeFileSync(lanes, JSON.stringify({ ...JSON.parse(fs.readFileSync(lanes, "utf8")), defaultBranch: "x;id" }));
+      w.git(w.work, "push", "-q", "origin", "HEAD:refs/heads/x;id");
+      w.git(w.work, "fetch", "-q");
+      w.commit(w.work, "a.txt", "1");
+      const r = await w.land();
+      assert.equal(r.status, 1, r.out);
+      assert.match(r.out, /kabuk için anlamı olan bir işaret var: 'x;id'/);
+      assert.doesNotMatch(r.out, /git (push|rebase|checkout) /);
+      assert.match((await w.run("doctor")).out, /kabuk için anlamı olan/);
+    }));
+
   it("a remote with another name is said, not taken for nothing to do", () =>
     world(async (w) => {
       w.git(w.work, "remote", "rename", "origin", "upstream");

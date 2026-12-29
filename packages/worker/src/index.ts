@@ -283,7 +283,7 @@ async function answerRestApi(request: Request, env: Env, projectId: string, subP
         const current = await stub.getProjectConfig(projectId);
         const { language: spoken, ...rules } = current ?? {};
         const { language: asked, ...asRules } = parsed;
-        if (current && canonicalJson(rules) !== canonicalJson(asRules)) {
+        if (current ? canonicalJson(rules) !== canonicalJson(asRules) : await stub.hasProjectConfig()) {
           return jsonResponse(
             {
               ok: false,

@@ -144,6 +144,11 @@ export class BrainBase extends DurableObject<Env> {
     return this.getStoredConfig();
   }
 
+  /** Also true for settings this version cannot read: they are still not free to be replaced. */
+  async hasProjectConfig(): Promise<boolean> {
+    return this.getMeta("config_json") !== null;
+  }
+
   // ---------------------------------------------------------------------------
   // 1. Sessions & Radar
   // ---------------------------------------------------------------------------

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { AgentBrainConfigSchema, classifyChangedFiles, upsertManagedRuleBlock } from "@agent-brain/shared";
 import { withoutR2 } from "./claude-config.js";
 import { checkLaneCommands, detectProjectLanes, scriptCommand } from "./detect.js";
-import { defaultBranchProblem, detectDefaultBranch, runShellCommand } from "./git.js";
+import { branchNameProblem, defaultBranchProblem, detectDefaultBranch, runShellCommand } from "./git.js";
 import { changedTests, ownRepoDir, worktreeSteps } from "./project-guards.js";
 import { userLang } from "./lang.js";
 import { NO_TEST_COMMAND } from "./test-commands.js";
@@ -97,8 +97,14 @@ describe("test command of a project that is not JavaScript", () => {
   it("a branch name that git would read as an option is refused", () => {
     const parse = (defaultBranch: string) => AgentBrainConfigSchema.safeParse({ projectId: "p", workerUrl: "https://x.test", defaultBranch, lanes: [{ id: "core", paths: ["**"], testCommand: "x" }] }).success;
     for (const ok of ["main", "release/2.0", "ana-dal", "özellik"]) assert.equal(parse(ok), true, ok);
-    // The commands 'land' prints have the name in them: it must be nothing but a name in every shell.
-    for (const bad of ["--upload-pack=x", "a b", "a..b", "a:b", "", "a;b", "a$(id)", "a`id`", "a|b", "a&b", "a'b", "a%b%"]) assert.equal(parse(bad), false, bad);
+    for (const bad of ["--upload-pack=x", "a b", "a..b", "a:b", ""]) assert.equal(parse(bad), false, bad);
+    // What git allows stays readable: settings that suddenly count as broken would no longer protect anything.
+    // The commands 'land' prints have the name in them, so 'land' takes only what is a name in every shell.
+    for (const ok of ["main", "release/2.0", "ana-dal", "özellik", "_x", "a+b"]) assert.equal(branchNameProblem(ok), null, ok);
+    for (const bad of ["a;b", "a$(id)", "a`id`", "a|b", "a&b", "a'b", "a%b%", 'a"b', "a(b)"]) {
+      assert.equal(parse(bad), true, bad);
+      assert.match(branchNameProblem(bad)!, /defaultBranch/, bad);
+    }
   });
   it("that has no test is said, and does not pass as tested", () => {
     const dir = temp({ "README.md": "", "a.txt": "" });
@@ -139,6 +145,8 @@ describe("somebody else's project", () => {
     assert.deepEqual(seen({ ...old, landingTokenTtlSeconds: 300 }), []);
     assert.deepEqual(seen(config("true")), ["şerit core"]);
     assert.deepEqual(seen(config("true"), null), []);
+    // There, but not readable: that is no reason to say nothing changed.
+    for (const text of ["{ bozuk", "", JSON.stringify({ projectId: "p", lanes: [] })]) assert.equal(changedTests((f) => (f === FILE ? text : null), config("true"), [FILE], [], () => null).length, 1, text);
     assert.deepEqual(seen(config("npm run test", { testReport: { format: "junit", path: "r.xml" } })), ["şerit core"]);
     // The command stays, but a file is no longer tested with it.
     const lane = (id: string, paths: string[], testCommand: string) => ({ id, paths, testCommand });
@@ -274,6 +282,11 @@ describe("the default branch", () => {
       assert.equal(detectDefaultBranch(dir), "master");
       assert.match(defaultBranchProblem("main", dir)!, /'main' dalı yok.*--branch master/s);
       assert.equal(defaultBranchProblem("master", dir), null);
+      // The name comes from the repository, the command is there to be copied.
+      git(dir, "branch", "-m", "a;b");
+      assert.match(defaultBranchProblem("main", dir)!, /'main' dalı yok/);
+      assert.doesNotMatch(defaultBranchProblem("main", dir)!, /--branch a;b/);
+      git(dir, "branch", "-m", "master");
       git(dir, "remote", "add", "origin", origin);
       git(dir, "push", "-q", "origin", "HEAD:refs/heads/gelistirme");
       git(dir, "remote", "set-head", "origin", "-a");

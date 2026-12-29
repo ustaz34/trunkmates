@@ -2,9 +2,9 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { type AgentBrainConfig, AgentBrainConfigSchema, say } from "@agent-brain/shared";
+import { type AgentBrainConfig, say } from "@agent-brain/shared";
 import { filesAt, getBaseMainSha, getChangedFilesAgainstBase, getRepoRoot, hasOriginRemote, splitNul, tryRunGit } from "./git.js";
-import { changedTests, isLaneName } from "./project-guards.js";
+import { changedTests, isLaneName, lanesFrom } from "./project-guards.js";
 import { testTools, weakerTests } from "./weaker-tests.js";
 
 /** What a landing changes about its own tests; `key` stands for exactly these changes. */
@@ -45,12 +45,9 @@ export function weakenedBy(cwd: string, defaultBranch: string, now: AgentBrainCo
   const known = new Set(was);
   const then = filesAt(base, [".agent-brain.json", ...new Set([...changed.filter((f) => known.has(f)), ...was.filter((f) => !here.has(f))])].filter((f) => READ.test(f)), root);
   const before = (f: string) => (taken.has(f) ? read(f) : (then.get(f) ?? null));
-  let old: AgentBrainConfig;
-  try {
-    old = AgentBrainConfigSchema.parse(JSON.parse((before(".agent-brain.json") ?? "").replace(/^\uFEFF/, "")));
-  } catch {
-    return { list: [], key: "" }; // no lanes in the base commit: this landing sets them up
-  }
+  const lanes = before(".agent-brain.json");
+  if (lanes === null) return { list: [], key: "" }; // not in the base commit: this landing sets them up
+  const old = lanesFrom(lanes) ?? now;
   const landing = { was, now: tracked, changed, before, read };
   const settings = [...changedTests(before, now, changed, tracked, read), ...testTools(old, landing)];
   const list = [...new Set([...settings, ...weakerTests(landing)])];

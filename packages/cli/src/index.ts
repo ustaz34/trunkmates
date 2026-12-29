@@ -90,6 +90,7 @@ import {
   captureHandoffPatch,
   commitAndPushWipBranch,
   createTaskWorktree,
+  branchNameProblem,
   defaultBranchProblem,
   detectDefaultBranch,
   ensureLocalStateGitignored,
@@ -1345,7 +1346,7 @@ async function cmdLand(flags: Record<string, string | boolean>): Promise<void> {
   const cwd = process.cwd();
   const sessionId = defaultSessionId(flags);
   refuseHalfRebase(cwd);
-  const branchProblem = noRemote(cwd) ?? remoteProblem(cwd) ?? defaultBranchProblem(config.defaultBranch, cwd);
+  const branchProblem = noRemote(cwd) ?? remoteProblem(cwd) ?? branchNameProblem(config.defaultBranch) ?? defaultBranchProblem(config.defaultBranch, cwd);
   if (branchProblem) throw new Error(branchProblem);
   // #8: without --task, the task comes from the `wip/<task>` branch (trunkmates worktree/handoff).
   const taskId =
@@ -2896,7 +2897,7 @@ async function cmdDoctor(flags: Record<string, string | boolean>): Promise<void>
   if (gitBin) pass("git", gitBin);
   else fail("git", say("PATH üzerinde bulunamadı (land/handoff/worktree çalışmaz)", "not found on PATH (land/handoff/worktree do not work)"));
   if (projectConfig) {
-    const branchProblem = gitBin ? (remoteProblem(cwd) ?? defaultBranchProblem(projectConfig.defaultBranch, cwd)) : null;
+    const branchProblem = gitBin ? (remoteProblem(cwd) ?? branchNameProblem(projectConfig.defaultBranch) ?? defaultBranchProblem(projectConfig.defaultBranch, cwd)) : null;
     if (branchProblem) fail(say("Ana dal", "Main branch"), branchProblem);
     else pass(say("Ana dal", "Main branch"), projectConfig.defaultBranch);
     const notShared = unsharedSetup(cwd, projectConfig.defaultBranch, projectConfig.memoryPolicy.managedRuleFiles);

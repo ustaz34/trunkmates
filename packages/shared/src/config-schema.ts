@@ -123,12 +123,12 @@ export const AgentBrainConfigSchema = z.object({
     .min(1)
     .max(128)
     .regex(/^[a-zA-Z0-9._-]+$/, "projectId may only contain letters, digits, '.', '_', and '-'"),
-  // What git allows as a branch name; never an option ("-…") or a range. It stands in commands that are
-  // printed to be copied: nothing in it may mean something to a shell.
+  // What git allows as a branch name; never an option ("-…") or a range. Do not tighten a rule here: settings
+  // stored before would no longer be readable. What 'land' does not take, it says itself (branchNameProblem).
   defaultBranch: z
     .string()
-    .regex(/^(?!-)(?!.*\.\.)[^\s~^:?*[\]\\;&|<>$`'"(){}!%\u0000-\u001f\u007f]+$/, {
-      error: () => say("defaultBranch geçerli bir git dal adı değil ya da kabuğun özel işaretlerinden birini içeriyor", "defaultBranch is not a valid git branch name, or has a character in it that means something to a shell")
+    .regex(/^(?!-)(?!.*\.\.)[^\s~^:?*[\]\\\u0000-\u001f\u007f]+$/, {
+      error: () => say("defaultBranch geçerli bir git dal adı değil", "defaultBranch is not a valid git branch name")
     })
     .default("main"),
   workerUrl: z.string().url().optional(),

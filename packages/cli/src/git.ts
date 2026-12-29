@@ -310,6 +310,14 @@ export function detectDefaultBranch(cwd: string = process.cwd()): string {
   return tryRunGit(["symbolic-ref", "--short", "-q", "HEAD"], cwd) || "main";
 }
 
+/** 'land' prints commands to be copied, and the name of the main branch stands in them. */
+export function branchNameProblem(defaultBranch: string): string | null {
+  return isPlainName(defaultBranch) ? null : say(
+    `Ana dalın adında kabuk için anlamı olan bir işaret var: '${defaultBranch}' (.agent-brain.json → defaultBranch). İniş, yalnız harf, rakam ve . _ - / @ + içeren bir dala yapılır: dalın adını değiştirin.`,
+    `The name of the main branch has a character in it that means something to a shell: '${defaultBranch}' (.agent-brain.json → defaultBranch). Landing goes to a branch with only letters, digits and . _ - / @ + in its name: rename the branch.`
+  );
+}
+
 /** What is wrong with the configured branch, or null. Without it every comparison would find no change. */
 export function defaultBranchProblem(defaultBranch: string, cwd: string = process.cwd()): string | null {
   if (!tryRunGit(["rev-parse", "--verify", "--quiet", "HEAD"], cwd)) return null; // nothing committed yet
@@ -321,9 +329,10 @@ export function defaultBranchProblem(defaultBranch: string, cwd: string = proces
     if (found()) return null;
   }
   const real = detectDefaultBranch(cwd);
+  const other = real !== defaultBranch && isPlainName(real);
   return say(
-    `'${ref}' dalı yok (.agent-brain.json → defaultBranch).${real !== defaultBranch ? ` Bu deponun ana dalı '${real}' görünüyor: trunkmates init --branch ${real}` : " Dalı önce origin'e gönderin ya da defaultBranch'i düzeltin."}`,
-    `There is no branch '${ref}' (.agent-brain.json → defaultBranch).${real !== defaultBranch ? ` The main branch of this repository seems to be '${real}': trunkmates init --branch ${real}` : " Push the branch to origin first, or fix defaultBranch."}`
+    `'${ref}' dalı yok (.agent-brain.json → defaultBranch).${other ? ` Bu deponun ana dalı '${real}' görünüyor: trunkmates init --branch ${real}` : " Dalı önce origin'e gönderin ya da defaultBranch'i düzeltin."}`,
+    `There is no branch '${ref}' (.agent-brain.json → defaultBranch).${other ? ` The main branch of this repository seems to be '${real}': trunkmates init --branch ${real}` : " Push the branch to origin first, or fix defaultBranch."}`
   );
 }
 

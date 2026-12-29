@@ -88,6 +88,15 @@ export function commandsOf(config: AgentBrainConfig, files: string[], read: (fil
   return { commands, packages };
 }
 
+/** The settings in the text of a commit; null when they cannot be read, which is not the same as no settings. */
+export function lanesFrom(text: string): AgentBrainConfig | null {
+  try {
+    return AgentBrainConfigSchema.parse(JSON.parse(text.replace(/^\uFEFF/, "")));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * What this landing changes about its own test: the command a file is tested with, how its result is
  * judged, or the package script behind the command. An agent that cannot get a test green could otherwise
@@ -95,12 +104,9 @@ export function commandsOf(config: AgentBrainConfig, files: string[], read: (fil
  */
 export function changedTests(before: (file: string) => string | null, now: AgentBrainConfig, changed: string[], tracked: string[], read: (file: string) => string | null): string[] {
   const text = before(".agent-brain.json");
-  let old: AgentBrainConfig;
-  try {
-    old = AgentBrainConfigSchema.parse(JSON.parse((text ?? "").replace(/^\uFEFF/, "")));
-  } catch {
-    return []; // not in the base commit: there is nothing it could weaken
-  }
+  if (text === null) return []; // not in the base commit: there is nothing it could weaken
+  const old = lanesFrom(text);
+  if (!old) return [say(".agent-brain.json › dalın başladığı commit'teki hâli okunamıyor", ".agent-brain.json › as it was where the branch started, it cannot be read")];
   const out = new Set<string>();
   if (changed.includes(".agent-brain.json")) {
     // Lanes that share a command also share how it is judged, and which one decides depends on the files of

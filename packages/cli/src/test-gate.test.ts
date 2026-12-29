@@ -117,6 +117,9 @@ describe("the landing that changes its own tests, in a repository", () => {
     git(dir, "checkout", "-q", "main");
     commit({ ".agent-brain.json": "\uFEFF" + lanes });
     assert.equal(without("sonra", {}), 2, "an editor may have put a byte order mark before them");
+    git(dir, "checkout", "-q", "main");
+    commit({ ".agent-brain.json": "{ bozuk" });
+    assert.equal(without("bozuk", { ".agent-brain.json": lanes }), 3, "lanes that cannot be read are not lanes that were never there");
   });
 
   it("a second change of the same settings is another question", () => {

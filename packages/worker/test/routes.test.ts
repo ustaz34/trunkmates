@@ -1,5 +1,5 @@
 import { env, exports } from "cloudflare:workers";
-import { listDurableObjectIds } from "cloudflare:test";
+import { listDurableObjectIds, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
   HttpError,
@@ -8,6 +8,7 @@ import {
   isProjectAllowed,
   validateProjectId
 } from "../src/security/request-policy.js";
+import type { ProjectBrainDO } from "../src/brain-do.js";
 import type { Env } from "../src/env.js";
 
 const AGENT = { Authorization: "Bearer test-brain-secret-key", "Content-Type": "application/json" };
@@ -52,6 +53,22 @@ describe("#32 admin-only routes need DASHBOARD_TOKEN", () => {
     expect(human.status).toBe(200);
     const after = await (await api(p, "config", { headers: AGENT })).json<{ config: { lanes: Array<{ testCommand: string }> } }>();
     expect(after.config.lanes[0]!.testCommand).toBe("npm run check");
+  });
+
+  it("PUT config: settings this version cannot read are not a project without settings", async () => {
+    const p = "routes-config-unreadable";
+    const put = (headers: typeof AGENT, testCommand?: string) => api(p, "config", { method: "PUT", headers, body: JSON.stringify(config(p, testCommand)) });
+    expect((await put(AGENT)).status).toBe(200);
+    for (const stored of ["{ broken", JSON.stringify({ ...config(p), defaultBranch: "a..b" })]) {
+      await runInDurableObject(env.PROJECT_BRAIN.getByName(p), async (_i: ProjectBrainDO, s) => {
+        s.storage.sql.exec("UPDATE project_meta SET value = ? WHERE key = 'config_json'", stored);
+      });
+      const agent = await put(AGENT, "true");
+      expect(agent.status).toBe(403);
+      expect((await agent.json<{ code: string }>()).code).toBe("admin_required");
+      expect((await put(HUMAN, "npm run check")).status).toBe(200);
+      expect((await put(AGENT, "npm run check")).status).toBe(200);
+    }
   });
 
   it("upgrade approval, retention, prune and vector reindex refuse BRAIN_API_KEY with 403", async () => {
