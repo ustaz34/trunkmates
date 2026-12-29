@@ -97,7 +97,8 @@ describe("test command of a project that is not JavaScript", () => {
   it("a branch name that git would read as an option is refused", () => {
     const parse = (defaultBranch: string) => AgentBrainConfigSchema.safeParse({ projectId: "p", workerUrl: "https://x.test", defaultBranch, lanes: [{ id: "core", paths: ["**"], testCommand: "x" }] }).success;
     for (const ok of ["main", "release/2.0", "ana-dal", "özellik"]) assert.equal(parse(ok), true, ok);
-    for (const bad of ["--upload-pack=x", "a b", "a..b", "a:b", ""]) assert.equal(parse(bad), false, bad);
+    // The commands 'land' prints have the name in them: it must be nothing but a name in every shell.
+    for (const bad of ["--upload-pack=x", "a b", "a..b", "a:b", "", "a;b", "a$(id)", "a`id`", "a|b", "a&b", "a'b", "a%b%"]) assert.equal(parse(bad), false, bad);
   });
   it("that has no test is said, and does not pass as tested", () => {
     const dir = temp({ "README.md": "", "a.txt": "" });

@@ -60,12 +60,15 @@ function errorResult(text: string) {
 
 /**
  * Every result goes through this, so a new tool cannot forget it: agents' text in any field may not
- * pass for a host or system line. Exact text matters in VERBATIM_KEYS; those are left as they are.
+ * pass for a host or system line. Exact text matters in VERBATIM; that is left as it is.
  */
 const trustMark = () => ({ trust: AGENT_CONTENT_TRUST, notice: agentContentNotice() });
 
-/** Exact text matters in these (a patch is applied, a contract is compared): marked, never rewritten. */
-const VERBATIM_KEYS = new Set(["inline_patch", "spec_json"]);
+/**
+ * Exact text matters in these (a patch is applied, a contract is compared): marked, never rewritten. By
+ * place, not by name: an agent chooses the names inside what it sends, such as the payload of an event.
+ */
+const VERBATIM = /^(inline_patch|(contracts?\.)?spec_json)$/;
 
 /** A result with other agents' text: marked as data, and nothing in it can pass for a host or system line. */
 function marked(value: object): Record<string, unknown> {
@@ -73,13 +76,13 @@ function marked(value: object): Record<string, unknown> {
 }
 
 function defused(value: unknown): unknown {
-  const walk = (v: unknown): unknown => {
-    if (typeof v === "string") return defuseAgentText(v);
-    if (Array.isArray(v)) return v.map(walk);
+  const walk = (v: unknown, at: string): unknown => {
+    if (typeof v === "string") return VERBATIM.test(at) ? v : defuseAgentText(v);
+    if (Array.isArray(v)) return v.map((x) => walk(x, at));
     if (!v || typeof v !== "object") return v;
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, VERBATIM_KEYS.has(k) ? x : walk(x)]));
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [defuseAgentText(k), walk(x, at ? `${at}.${k}` : k)]));
   };
-  return walk(value);
+  return walk(value, "");
 }
 
 /** Every string in agent-written alert data is flattened/sanitized before an agent reads it (#34). */

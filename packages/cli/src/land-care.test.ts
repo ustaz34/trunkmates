@@ -220,6 +220,11 @@ describe("land says what an agent needs to know", { concurrency: 5 }, () => {
       const onMain = await w.land();
       assert.equal(onMain.status, 1, onMain.out);
       assert.ok(onMain.out.includes(`git push origin HEAD:refs/heads/work/${sha}`), onMain.out);
+      // A name that would go on as a command in the shell it is pasted into.
+      w.git(w.work, "checkout", "-q", "-b", "x;echo$IFS`id`");
+      const odd = (await w.land()).out;
+      assert.ok(odd.includes(`git push origin HEAD:refs/heads/work/${sha}`), odd);
+      assert.doesNotMatch(odd, /--head x;/);
       w.git(w.work, "checkout", "-q", "-b", "quote");
       const r = await w.land();
       const push = /git push origin HEAD:refs\/heads\/quote/.exec(r.out);
@@ -455,6 +460,18 @@ describe("land looks after what it finds", { concurrency: 5 }, () => {
       (sub, method) => (sub === "tasks/t1" && method === "GET" ? { body: { task: { task_id: "t1", status } } } : undefined)
     );
   });
+
+  it("the name in such a commit is put into a command only when it is nothing but a name", () =>
+    world(
+      async (w) => {
+        w.commit(w.work, "a.txt", "1", "wip(t1;echo$IFS`id`): handoff snapshot");
+        const r = await w.land();
+        assert.equal(r.status, 1, r.out);
+        assert.match(r.out, /--task <görev>/);
+        assert.doesNotMatch(r.out, /--task t1;|task_id="t1;/);
+      },
+      (sub, method) => (sub.startsWith("tasks/") && method === "GET" ? { status: 404, body: { ok: false, error: "no such task" } } : undefined)
+    ));
 
   it("the copy of a task is named as well when that is where it landed from", () =>
     world(async (w) => {

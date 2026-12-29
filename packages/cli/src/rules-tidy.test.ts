@@ -504,6 +504,13 @@ describe("tidying up without losing anything", { concurrency: 6 }, () => {
     assert.equal(compareRules(dir, check(dir)), null);
   }));
 
+  it("nor is one in a repository of its own, which git lists as one entry", withRepo({ "CLAUDE.md": "Mine.\n" }, (dir) => {
+    saveRules(dir, check(dir));
+    assert.ok(compareRules(dir, check(dir)));
+    execFileSync("git", ["update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},.agent-brain-local`], { cwd: dir });
+    assert.equal(compareRules(dir, check(dir)), null);
+  }));
+
   it("a long report does not go through a link either", { skip: LINKS }, withRepo({ "CLAUDE.md": Array.from({ length: 60 }, (_, i) => `Port ${9000 + i} is for shop ${i}.`).join("\n") }, async (dir) => {
     write(`${dir}-home`, { "keep.txt": "Keep.\n" });
     const { at } = saveRules(dir, check(dir));

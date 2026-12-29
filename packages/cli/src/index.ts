@@ -1196,8 +1196,8 @@ async function cmdHandoff(
     // Whoever works on in this folder would put their own work on top of the half done one.
     const at = getCurrentBranch(cwd);
     if (at !== from) console.log(say(
-      `[trunkmates] Bu klasör artık ${at} dalında. Burada başka bir işe geçmeden önce: git checkout ${from === "HEAD" ? "-" : from}`,
-      `[trunkmates] This folder is now on the branch ${at}. Before you go on to other work here: git checkout ${from === "HEAD" ? "-" : from}`
+      `[trunkmates] Bu klasör artık ${at} dalında. Burada başka bir işe geçmeden önce: git checkout ${isPlainName(from) && from !== "HEAD" ? from : "-"}`,
+      `[trunkmates] This folder is now on the branch ${at}. Before you go on to other work here: git checkout ${isPlainName(from) && from !== "HEAD" ? from : "-"}`
     ));
   }
 
@@ -1286,13 +1286,15 @@ async function refuseHandedOver(client: BrainClient, defaultBranch: string, cwd:
     if (task === named) continue;
     const known = await persistently(() => client.getTask(task));
     if (known && known.task.status !== "paused") continue;
+    // The name comes from the text of a commit, which anybody may have written.
+    const id = isPlainName(task) ? task : say("<görev>", "<task>");
     throw new Error(
       say(
         `Bu dalda '${task}' görevinin yarım bırakılmış işi var (devir anında alınan commit) ve görevi devralan olmadı; inerse yarım iş '${defaultBranch}' dalına girer.\n` +
-        `  - O iş bittiyse: trunkmates land --task ${task}\n` +
-        `  - Sürdürülecekse: resume_task(task_id="${task}")\n` +
+        `  - O iş bittiyse: trunkmates land --task ${id}\n` +
+        `  - Sürdürülecekse: resume_task(task_id="${id}")\n` +
         `  - Bu dalda başka bir iş yaptıysanız onu kendi dalına alın: git checkout -b <dal> ${hasOriginRemote(cwd) ? "origin/" : ""}${defaultBranch}, sonra git cherry-pick <commit>`,
-        `This branch has unfinished work of task '${task}' (the commit made at the handoff), and nobody has taken the task over; landing would put half-done work on '${defaultBranch}'.\n  - If that work is finished: trunkmates land --task ${task}\n  - If it goes on: resume_task(task_id="${task}")\n  - If you did other work on this branch, put it on a branch of its own: git checkout -b <branch> ${hasOriginRemote(cwd) ? "origin/" : ""}${defaultBranch}, then git cherry-pick <commit>`
+        `This branch has unfinished work of task '${task}' (the commit made at the handoff), and nobody has taken the task over; landing would put half-done work on '${defaultBranch}'.\n  - If that work is finished: trunkmates land --task ${id}\n  - If it goes on: resume_task(task_id="${id}")\n  - If you did other work on this branch, put it on a branch of its own: git checkout -b <branch> ${hasOriginRemote(cwd) ? "origin/" : ""}${defaultBranch}, then git cherry-pick <commit>`
       )
     );
   }

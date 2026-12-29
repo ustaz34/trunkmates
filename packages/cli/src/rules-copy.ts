@@ -172,7 +172,10 @@ export function compareRules(cwd: string, c: RulesCheck): RulesDiff | null {
   // On Windows and macOS another spelling is the same folder.
   const inGit = tryRunGit(["ls-files", "-z", "--", `:(icase)${LOCAL_STATE_DIR}`], cwd);
   if (inGit === null && tryRunGit(["rev-parse", "--git-dir"], cwd) !== null) return null;
-  const tracked = new Set(splitNul(inGit ?? "").map((f) => f.split("/")[1]?.toLowerCase()));
+  const parts = splitNul(inGit ?? "").map((f) => f.split("/"));
+  // The folder itself as one entry: a link, or a repository of its own. Nothing in it is ours.
+  if (parts.some((p) => p.length < 2)) return null;
+  const tracked = new Set(parts.map((p) => p[1]!.toLowerCase()));
   const newest = (fs.existsSync(dir) ? fs.readdirSync(dir) : []).filter((n) => /^rules-\d/.test(n) && !tracked.has(n.toLowerCase()) && isFile(path.join(dir, n, "copy.json"))).sort().at(-1);
   if (!newest) return null;
   const folder = `${LOCAL_STATE_DIR}/${newest}`;

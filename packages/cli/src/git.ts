@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { secretsInPatch, plural, say } from "@agent-brain/shared";
 import { onInterrupt } from "./resources.js";
+import { isPlainName } from "./resume-text.js";
 
 /**
  * Upper bound for buffered git output. Node's execFileSync/execFile default `maxBuffer` is 1 MiB
@@ -854,7 +855,8 @@ export function uncommittedMessage(dirty: string[], cwd: string = process.cwd())
       `A submodule is behind the commit this branch records: ${behind.join(", ")}. Do not commit it, that would undo somebody else's update. First: git submodule update --init ${behind.join(" ")}`
     );
   }
-  const aside = path.join(path.dirname(root), `${path.basename(root)}-land`).split(path.sep).join("/");
+  const beside = path.join(path.dirname(root), `${path.basename(root)}-land`).split(path.sep).join("/");
+  const aside = /["$`%!]/.test(beside) ? say("../<klasör>-land", "../<folder>-land") : beside;
   const command = `git worktree add --detach "${aside}" HEAD`;
   const list = `${dirty.slice(0, 10).join(", ")}${dirty.length > 10 ? ", …" : ""}`;
   return say(
@@ -995,7 +997,7 @@ export async function fetchRebaseAndPushMain(
     const why = err instanceof Error ? err.message : String(err);
     if (!/protected branch|GH006|GH013|repository rule|not allowed to push|pull request/i.test(why)) throw err;
     const on = getCurrentBranch(cwd);
-    const branch = on === "HEAD" || on === defaultBranch ? `work/${landedSha.slice(0, 8)}` : on;
+    const branch = on === "HEAD" || on === defaultBranch || !isPlainName(on) ? `work/${landedSha.slice(0, 8)}` : on;
     // Pushed before, and rebased since: only what this checkout itself once had there may be replaced.
     const there = tryRunGit(["ls-remote", "origin", `refs/heads/${branch}`], cwd)?.split(/\s/)[0];
     const replaces = there && tryRunGit(["merge-base", "--is-ancestor", there, landedSha], cwd) === null && (tryRunGit(["rev-list", "-g", "-n", "2000", "HEAD"], cwd) ?? "").split("\n").includes(there);
